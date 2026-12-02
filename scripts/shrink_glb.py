@@ -7,7 +7,7 @@ run = sys.argv[1]; tgt = float(sys.argv[2]) if len(sys.argv) > 2 else 14.0
 glb = ROOT / f"03_Output/{run}/scene_hq.glb"; txt = ROOT / f"03_Output/viewer/scene_{run}_hq.glb.txt"
 cur = txt.stat().st_size / 1e6
 if cur <= tgt:
-    raise SystemExit(f"{run}: {cur:.1f} MB, nothing to do")
+    print(f"{run}: {cur:.1f} MB, nothing to do"); sys.exit(0)
 sc = trimesh.load(glb, force="scene")
 keep = 0.92 * tgt / cur
 for name, g in list(sc.geometry.items()):

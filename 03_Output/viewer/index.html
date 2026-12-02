@@ -107,7 +107,7 @@ button[aria-pressed=true] { background: var(--accent); color: var(--stage); bord
       <input id="clipPos" type="range" min="0" max="1" step="0.002" value="0.5" aria-label="Section position">
     </div>
   </section>
-  <section>
+  <section id="rawSec" hidden>
     <h2>Raw data</h2>
     <button id="sliceBtn" aria-pressed="false">Slice browser</button>
     <p class="note" style="margin:6px 0 0">Step through the FIB-SEM slices with the segmentation outlines; the slice is shown in 3D.</p>
@@ -180,6 +180,12 @@ const pct = x => (100 * x).toFixed(0) + "%";
 let curRun = null;
 async function loadRun(run) {
   curRun = run;
+  // slice browser only for samples whose slices have been exported (26)
+  fetch(`slices/${run}/meta.json`, { method: "HEAD" }).then(r => r.ok, () => false).then(ok => {
+    if (run !== curRun) return;
+    document.getElementById("rawSec").hidden = !ok;
+    if (!ok && !slicesEl.hidden) document.getElementById("sliceBtn").click();
+  });
   const st = document.getElementById("status");
   st.hidden = false; st.textContent = "Loading " + run + "…";
   document.querySelectorAll(".runbtn").forEach(b => b.setAttribute("aria-pressed", b.dataset.run === run));

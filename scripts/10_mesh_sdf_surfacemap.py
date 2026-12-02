@@ -7,7 +7,9 @@
     covering cell (within 60 nm), vacuole thickness, dense material within 80 nm. Saved as PNG maps.
 usage: python 10_mesh_sdf_surfacemap.py run0910
 """
-import sys, json, base64
+import sys, json, base64, os
+PUB = bool(os.environ.get("PUB"))   # publication meshes: 4x triangle budget, scene_pub.glb only, no viewer file
+MUL = 4 if PUB else 1
 import numpy as np, edt, trimesh
 import fast_simplification as fs
 from PIL import Image
@@ -21,10 +23,13 @@ E = O / "explore"; E.mkdir(exist_ok=True)
 c10 = json.load(open(D / "crop10.json"))
 OFF, V10 = np.array(c10["lo10"]), VX / 2
 L = load(D / "lab10")
-cr = L == 2
-cells = np.where(L >= 30, L - 30, np.where(L >= 10, L - 10, 0)).astype(np.uint8)
-vac = load(D / "vac10").astype(bool)
-dense = load(D / "dense10").astype(bool) if (D / "dense10.npz").exists() else np.zeros_like(cr)
+cells = L.copy()                          # in place (no int temporaries): 10+i cell, 30+i nucleus -> i
+cells[L < 10] = 0; cells[(L >= 10) & (L < 30)] -= 10; cells[L >= 30] -= 30
+NATIVE = (D / "native_occ10.npz").exists()
+MAP = not os.environ.get("NOMAP")
+cr = (L == 2) if (MAP or not NATIVE) else None          # only for the surface map / 10 nm fallback
+vac = load(D / "vac10").astype(bool) if (MAP or not NATIVE) else None
+dense = (load(D / "dense10").astype(bool) if (D / "dense10.npz").exists() else np.zeros_like(cr)) if MAP else None
 
 
 def sdf_mesh(mask, step=1, target=None, sigma=0.7):
@@ -70,35 +75,72 @@ def add(name, me, rgb):
 
 
 ids = [int(i) for i in np.unique(cells) if i > 0]
+SLAB = 64   # slices per slab: all full-volume float work is done slab-wise (6M: 6.8 Gvox -> 27 GB per float32 copy)
+
+
+def slab_gauss(fn, n, sigma, out=None):
+    """out[z] = gaussian(fn(z0h, z1h), sigma) slab-wise with a Z halo; fn returns float32 for a slice range"""
+    h = int(np.ceil(4 * sigma[0])) + 1
+    out = np.empty(n, np.float16) if out is None else out
+    for z0 in range(0, n[0], SLAB):
+        z1 = min(z0 + SLAB, n[0]); a0, a1 = max(z0 - h, 0), min(z1 + h, n[0])
+        out[z0:z1] = ndi.gaussian_filter(fn(a0, a1), sigma)[z0 - a0:z0 - a0 + z1 - z0]
+    return out
+
+
+def coarse_keep(m, min_frac, min_vox, fill=False):
+    """connected components on a 2x max-pooled grid (memory: labels of 1/8 the voxels). Returns a function
+    giving, for a slab, the full-res mask of kept components (and their filled holes if fill)."""
+    import cc3d
+    n = m.shape
+    pad = [(0, k % 2) for k in n]
+    m2 = np.zeros([(k + 1) // 2 for k in n], bool)
+    for z0 in range(0, n[0], SLAB):
+        z1 = min(z0 + SLAB, n[0]); blk = np.pad(m[z0:z1], [(0, (z1 - z0) % 2)] + pad[1:])
+        m2[z0 // 2:z0 // 2 + blk.shape[0] // 2] = blk.reshape(blk.shape[0] // 2, 2, blk.shape[1] // 2, 2, blk.shape[2] // 2, 2).any((1, 3, 5))
+    lab, k = cc3d.connected_components(m2, return_N=True, connectivity=26)
+    sz = np.bincount(lab.ravel()); sz[0] = 0
+    keep = (sz >= max(min_vox / 8, min_frac * sz.max())); keep[0] = False
+    K2 = keep[lab]; del lab
+    if fill:
+        K2 = ndi.binary_fill_holes(K2)
+    def up(z0, z1):
+        zi = np.arange(z0, z1) // 2; yi = np.arange(n[1]) // 2; xi = np.arange(n[2]) // 2
+        return K2[zi][:, yi][:, :, xi]
+    return up, k
+
+
 def regularise(oc, osac):
     """3D consistency for the slice-wise native edges (22 refines every slice on its own -> the edge position
     jitters between slices -> ridges / flakes in 3D). Occupancy is averaged over ~3-5 slices in Z (sub-10 nm XY
     edge is kept), crystal islands removed and holes filled in 3D; the sac is the smoothed crystal+sac envelope
-    minus the crystal (a closed shell instead of per-slice strips), small loose pieces removed."""
-    import cc3d
-    c = ndi.gaussian_filter(oc.astype(np.float32), (1.5, 0.6, 0.6))
+    minus the crystal (a closed shell instead of per-slice strips), small loose pieces removed.
+    Memory-light: float16 results, slab-wise filters, components on a 2x max-pooled grid."""
+    n = oc.shape
+    c = slab_gauss(lambda a, b: oc[a:b].astype(np.float32), n, (1.5, 0.6, 0.6))
     m = c > 0.5
-    lab, n = cc3d.connected_components(m, return_N=True, connectivity=6)
-    if n > 1:
-        sz = np.bincount(lab.ravel())[1:]
-        keep = np.zeros(n + 1, bool); keep[1:] = sz >= 0.01 * sz.max()
-        c[m & ~keep[lab]] = 0
-        m = keep[lab]
-    del lab
-    h = ndi.binary_fill_holes(m) & ~m
-    c[h] = 1; del h, m
-    env = np.minimum(oc.astype(np.float32) + osac.astype(np.float32), 1)
-    env = ndi.gaussian_filter(env, (2.0, 0.8, 0.8))
-    s = np.minimum(env, 1 - c); del env
+    up, k = coarse_keep(m, 0.01, 1)
+    for z0 in range(0, n[0], SLAB):
+        z1 = min(z0 + SLAB, n[0]); cz = c[z0:z1]; mz = m[z0:z1]
+        mz &= up(z0, z1)
+        cz[m[z0:z1] != (c[z0:z1] > 0.5)] = 0    # islands (not in a kept component)
+        for i in range(z1 - z0):                # enclosed holes: per slice, full resolution
+            h = ndi.binary_fill_holes(mz[i]) & ~mz[i]
+            if h.any():
+                cz[i][h] = 1
+    del m
+    s = slab_gauss(lambda a, b: np.minimum(oc[a:b].astype(np.float32) + osac[a:b].astype(np.float32), 1), n, (2.0, 0.8, 0.8))
+    for z0 in range(0, n[0], SLAB):
+        z1 = min(z0 + SLAB, n[0]); np.minimum(s[z0:z1], 1 - c[z0:z1], out=s[z0:z1])
     ms = s > 0.5
-    lab, n = cc3d.connected_components(ms, return_N=True, connectivity=26)
-    if n > 1:
-        sz = np.bincount(lab.ravel())[1:]
-        small = np.zeros(n + 1, bool); small[1:] = sz < 20000          # < 0.02 um3 loose pieces
-        s[small[lab]] = 0
+    up, k = coarse_keep(ms, 0.0, 20000)                        # drop loose pieces < 0.02 um3
+    for z0 in range(0, n[0], SLAB):
+        z1 = min(z0 + SLAB, n[0]); sz = s[z0:z1]; sz[ms[z0:z1] & ~up(z0, z1)] = 0
+    del ms
     print("regularised: crystal %.1f um3, sac %.1f um3 (before %.1f / %.1f)" % (
-        (c > 0.5).sum() * 1e-6, (s > 0.5).sum() * 1e-6, oc.astype(np.float32).sum() * 1e-6,
-        osac.astype(np.float32).sum() * 1e-6), flush=True)
+        np.count_nonzero(c > 0.5) * 1e-6, np.count_nonzero(s > 0.5) * 1e-6,
+        sum(float(oc[z:z + SLAB].astype(np.float32).sum()) for z in range(0, n[0], SLAB)) * 1e-6,
+        sum(float(osac[z:z + SLAB].astype(np.float32).sum()) for z in range(0, n[0], SLAB)) * 1e-6), flush=True)
     return c, s
 
 
@@ -108,17 +150,22 @@ def occ_mesh(occ, b10, target, near=None):
     leaves the imaged volume (flat caps there decimated into long needle triangles = stripes), small noise
     fragments removed (thousands of them collapsed into garbage triangles), smoothed, then simplified.
     near: crystal field -> faces lying on the crystal surface are dropped (sac inner wall coincided with the
-    crystal surface -> yellow/blue flicker)."""
-    o = ndi.gaussian_filter(occ, 0.7)
-    sh = [(k // 2) * 2 for k in o.shape]
-    o = o[:sh[0], :sh[1], :sh[2]].reshape(sh[0] // 2, 2, sh[1] // 2, 2, sh[2] // 2, 2).mean((1, 3, 5))
+    crystal surface -> yellow/blue flicker). Slab-wise smoothing + 2x block mean (memory-light)."""
+    n = occ.shape; sh = [(k // 2) * 2 for k in n]
+    o = np.empty([k // 2 for k in sh], np.float32)
+    for z0 in range(0, sh[0], SLAB):
+        z1 = min(z0 + SLAB, sh[0]); a0, a1 = max(z0 - 4, 0), min(z1 + 4, n[0])
+        g = ndi.gaussian_filter(occ[a0:a1].astype(np.float32), 0.7)[z0 - a0:z0 - a0 + z1 - z0, :sh[1], :sh[2]]
+        o[z0 // 2:z1 // 2] = g.reshape((z1 - z0) // 2, 2, sh[1] // 2, 2, sh[2] // 2, 2).mean((1, 3, 5))
     o = np.pad(o, 1, mode="edge")
     if o.max() < 0.5:
         return None
     v, f, _, _ = marching_cubes(o, 0.5)
+    del o
     v = (v - 1) * 2 + 0.5
-    if near is not None:
-        on = ndi.map_coordinates(near, v.T, order=1) > 0.3
+    if near is not None:   # nearest lookup (map_coordinates would copy the whole field as float64)
+        vi = np.clip(np.rint(v).astype(np.int64), 0, np.array(n) - 1)
+        on = near[vi[:, 0], vi[:, 1], vi[:, 2]] > 0.3
         f = f[~on[f].all(1)]
     v = (v + np.array([b[0] for b in b10]) + OFF)[:, ::-1] * V10
     v[:, 1] *= -1
@@ -134,17 +181,19 @@ def occ_mesh(occ, b10, target, near=None):
     return me
 
 
-if (D / "native_occ10.npz").exists():  # crystal + sac from the native-resolution U-Net (18)
+if NATIVE:  # crystal + sac at native resolution (22, 25)
     nat = np.load(D / "native_occ10.npz")
     oc_, os_ = regularise(nat["crystal"], nat["sac"])
-    add("crystal", occ_mesh(oc_, nat["bbox10"], 50000), C["crystal"])
-    add("vacuole_crystal", occ_mesh(os_, nat["bbox10"], 60000, near=oc_), C["vacuole"])
-    del oc_, os_
+    if not PUB:   # exactly what is meshed -> slice browser outlines (26)
+        np.savez_compressed(D / "native_reg10.npz", crystal=oc_ > 0.5, sac=os_ > 0.5, bbox10=nat["bbox10"])
+    add("crystal", occ_mesh(oc_, nat["bbox10"], 50000 * MUL), C["crystal"])
+    add("vacuole_crystal", occ_mesh(os_, nat["bbox10"], 60000 * MUL, near=oc_), C["vacuole"])
+    del oc_, os_, nat
     print("crystal + sac meshes from native resolution", flush=True)
 else:
     add("crystal", sdf_mesh(cr, target=50000), C["crystal"])
     add("vacuole_crystal", sdf_mesh(vac & ~cr, target=60000, sigma=0.5), C["vacuole"])
-bc, bn = min(100000, 300000 // max(len(ids), 1)), min(45000, 135000 // max(len(ids), 1))  # keep file < 16 MB
+bc, bn = min(100000, 300000 // max(len(ids), 1)) * MUL, min(45000, 135000 // max(len(ids), 1)) * MUL  # keep file < 16 MB
 for k, i in enumerate(ids):
     add(f"cell_{i}", sdf_mesh(cells == i, step=2, target=bc), CELLC[k % len(CELLC)])
     add(f"nucleus_cell{i}", sdf_mesh(L == 30 + i, step=2, target=bn), C["nucleus"])
@@ -154,6 +203,10 @@ add("granules", sdf_mesh(load(D / "gran10").astype(bool), target=40000, sigma=0.
 for ply in sorted((O / "clem").glob("*.ply")) if (O / "clem").exists() else []:  # CLEM LM channels (19)
     me = trimesh.load(ply)
     add(f"LM_{ply.stem}", me, tuple(int(x) for x in me.visual.face_colors[0][:3]))
+if PUB:
+    scene.export(O / "scene_pub.glb")
+    print("publication scene MB", round((O / "scene_pub.glb").stat().st_size / 1e6, 1), flush=True)
+    sys.exit(0)
 scene.export(O / "scene_hq.glb")
 (ROOT / f"03_Output/viewer/scene_{run}_hq.glb.txt").write_bytes(base64.b64encode((O / "scene_hq.glb").read_bytes()))
 json.dump(areas, open(E / "mesh_hq_areas_um2.json", "w"), indent=1)

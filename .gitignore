@@ -4,6 +4,7 @@
 !/README.md
 !/requirements.txt
 !/scripts/
+!/slurm/
 !/03_Output/
 /03_Output/*
 !/03_Output/viewer/

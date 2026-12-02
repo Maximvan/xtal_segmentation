@@ -28,7 +28,7 @@ for _n, _d in RUNS.items():
         _d["bin2_orig"], _d["bin4_orig"] = _d["bin2"], _d["bin4"]
         _d["bin2"], _d["bin4"] = DERIVED / f"{_n}_ds_10nm.tif", DERIVED / f"{_n}_ds_20nm.tif"
 VX = 0.02  # um, working grid
-NT = 16    # CPU threads
+NT = int(os.environ.get("SLURM_CPUS_PER_TASK", 16))    # CPU threads (= SLURM allocation in a job)
 
 
 def proc_dir(run):

@@ -7,4 +7,6 @@ for s in 02_segment_classical 07_refine10 05_mito_and_meshes 06_qc_overlays 10_m
   echo "$(date '+%d %H:%M') 6D2P: $s running" >> $N
   $PY $s.py $r > ../logs/n9_${r}_$s.log 2>&1 || { echo "$(date '+%d %H:%M') 6D2P: $s FAILED" >> $N; exit 1; }
 done
-echo "$(date '+%d %H:%M') 6D2P: DONE" >> $N
+
+$PY shrink_glb.py $r 14 >> ../logs/n9_${r}_10_mesh_sdf_surfacemap.log 2>&1
+echo "$(date "+%d %H:%M") 6D2P: DONE (v2)" >> $N

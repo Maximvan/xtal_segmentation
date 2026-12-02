@@ -114,6 +114,14 @@ br = gpu_filter(v, lambda a: cndi.maximum_filter(cndi.gaussian_filter(a.astype("
 # cells-only (6D2P): mottled chromatin (eosinophil-like) -> rougher nucleus (tex ~3); thin slab -> smaller seeds
 core = (tex < (2.5 if not NOCR else 3.5)) & (med > 145) & (med < 178) & cells_mask & ~dilate(cr, 5)
 core = keep_large(eopen(core, 4), 40000 if not NOCR else 10000)
+if NOCR:
+    # mottled chromatin: fine-scale texture and bright light-chromatin spots stop the watershed early. Seeds
+    # from a coarse scale (60 nm smoothing, 100 nm std window) where the mottling averages out, shrunk 80 nm
+    g_ = ndi.gaussian_filter(v.astype(np.float32), 2.5); m_ = ndi.gaussian_filter(g_, 5)
+    sd_ = np.sqrt(np.maximum(ndi.gaussian_filter(g_ * g_, 5) - m_ * m_, 0))
+    c2 = keep_large(eopen((sd_ < 7) & (g_ > 140) & (g_ < 182) & cells_mask, 3), 20000)
+    core |= erode(fill_holes3d(c2), 4)
+    del g_, m_, sd_, c2
 elev = gauss(sd1, 0.7)
 mk = np.zeros(v.shape, np.uint8)
 mk[erode(core, 1)] = 1

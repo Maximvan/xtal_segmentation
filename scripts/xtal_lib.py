@@ -20,7 +20,7 @@ RUNS = {
 }
 # new samples (2026-11-25), resampled to the pipeline grids by 15_import_dataset.py
 DERIVED = ROOT / "01_Input/derived"
-for _n in ("largeXtal_cM", "smallXtal_6M", "smallXtal_6D2P"):
+for _n in ("largeXtal_cM",):   # smallXtal_6M / 6D2P dropped 2026-12-02 (not of interest; derived data deleted)
     RUNS[_n] = dict(bin4=DERIVED / f"{_n}_20nm.tif", bin2=DERIVED / f"{_n}_10nm.tif")
 # destriped stacks (20_destripe.py: per-slice two-point contrast correction) replace the originals when present
 for _n, _d in RUNS.items():

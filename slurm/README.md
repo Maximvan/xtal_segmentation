@@ -3,7 +3,7 @@
 Running jobs directly on cn10222 / cn10293 is not allowed. Every step goes through `sbatch` (`step.sbatch`
 runs one script, logs `/usr/bin/time -v` incl. peak memory to `logs/slurm/<jobname>-<id>.out`).
 
-1. `slurm/stage1_voidfill.sh` - fill machine-artefact voids in the crystal (25), 1 GPU, 64G.
+1. `slurm/stage1_voidfill.sh` - fill machine-artefact voids in the crystal (25), 1 GPU, 32G.
    Check `03_Output/<run>/qc/voidfill_xz_*.png` (orange = before, blue = after).
 2. `slurm/stage2_meshes_render.sh` - viewer meshes + viewer files, slice-browser export, publication meshes,
    publication figure + movies. Heavy steps share job name `xtal-heavy` + `--dependency=singleton`, so they

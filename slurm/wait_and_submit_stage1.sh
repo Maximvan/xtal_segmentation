@@ -1,0 +1,18 @@
+#!/bin/bash
+# ONE-OFF (user-approved 2026-12-02, this time only): wait for the gpu partition to come back after the reboot,
+# then submit stage 1 once and exit. Only sinfo/squeue/sbatch, no compute. Gives up after 3 days.
+cd /srv/scratch/maximva/xtal_segmentation
+LOG=logs/slurm/wait_stage1.log
+echo "$(date '+%F %T') waiting for gpu partition (pid $$)" >> $LOG
+for i in $(seq 1 864); do                                   # 864 x 5 min = 3 days
+  if sinfo -h -p gpu -o "%T" 2>/dev/null | grep -q -E "^(idle|mixed|mix|allocated|alloc)"; then
+    if squeue -h -u $USER -n xtal-voidfill 2>/dev/null | grep -q .; then
+      echo "$(date '+%F %T') stage 1 already queued - nothing to do" >> $LOG; exit 0; fi
+    echo "$(date '+%F %T') queue back: $(sinfo -h -p gpu -o '%T')" >> $LOG
+    bash slurm/stage1_voidfill.sh >> $LOG 2>&1 && echo "$(date '+%F %T') stage 1 submitted, watcher exits" >> $LOG \
+      || echo "$(date '+%F %T') submission FAILED, watcher exits" >> $LOG
+    exit 0
+  fi
+  sleep 300
+done
+echo "$(date '+%F %T') gave up after 3 days" >> $LOG

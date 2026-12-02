@@ -154,3 +154,19 @@ def load(path):
     if z.exists():
         return np.load(z)["a"]
     return np.load(path.with_suffix(".npy"))
+
+
+def clean_mesh(me, k=8.0):
+    """drop sliver triangles left by decimation (longest edge > k x the median edge AND aspect > k) and tiny
+    loose pieces; they render as long needles / stripes"""
+    import numpy as np, trimesh
+    t = me.triangles
+    ed = np.stack([np.linalg.norm(t[:, 1] - t[:, 0], axis=1), np.linalg.norm(t[:, 2] - t[:, 1], axis=1),
+                   np.linalg.norm(t[:, 0] - t[:, 2], axis=1)], 1)
+    bad = (ed.max(1) > k * np.median(ed)) & (ed.max(1) / np.maximum(ed.min(1), 1e-9) > k)
+    if bad.any():
+        col = me.visual.face_colors[0] if me.visual.kind == "face" else None
+        me = trimesh.Trimesh(me.vertices, me.faces[~bad], process=True)
+        if col is not None:
+            me.visual.face_colors = col
+    return me

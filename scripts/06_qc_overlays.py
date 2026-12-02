@@ -66,6 +66,8 @@ if (D / "lab10.npz").exists():
         rgb, o = ov(np.s_[z, :, :])
         Image.fromarray(np.vstack([rgb, o])).save(Q / f"xy10_z{z + lo[0]:04d}.png")
     cr = L == 2
+    if not cr.any():          # no crystal (6D2P): centre the XZ / ZY sections on the cells
+        cr = L >= 10
     y = int(np.where(cr.any((0, 2)))[0].mean())
     Image.fromarray(np.vstack(ov(np.s_[:, y, :]))).save(Q / f"xz10_y{y + lo[1]}.png")
     x = int(np.where(cr.any((0, 1)))[0].mean())

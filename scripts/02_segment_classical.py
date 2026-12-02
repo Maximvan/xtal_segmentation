@@ -72,7 +72,13 @@ log("tissue")
 
 # keep only tissue connected to the crystal (through cells), restrict work to its bounding box
 lab = cc3d.connected_components(filled3, connectivity=6)
-ids = np.unique(lab[dilate(cr, 2) & filled3])
+NOCR = cr.sum() < 1000   # no crystal in the stack (6D2P): cells-only mode, every large tissue piece
+if NOCR:
+    st_ = cc3d.statistics(lab)["voxel_counts"]
+    ids = np.flatnonzero(st_ >= 1.0 / VX**3); ids = ids[ids > 0]   # >= 1 um3
+    log("no crystal: cells-only mode,", len(ids), "tissue pieces")
+else:
+    ids = np.unique(lab[dilate(cr, 2) & filled3])
 near = np.isin(lab, ids[ids > 0])
 zz, yy, xx = [np.where(near.any(axis=a))[0] for a in ((1, 2), (0, 2), (0, 1))]
 bb = np.s_[max(zz[0] - 5, 0):zz[-1] + 6, max(yy[0] - 5, 0):yy[-1] + 6, max(xx[0] - 5, 0):xx[-1] + 6]
@@ -105,8 +111,9 @@ sd1 = gpu_filter(v, _sdf, halo=12)
 tex = gauss(sd1, 3)
 med = gpu_filter(v, lambda a: cndi.median_filter(a, size=5), halo=4, chunk=64, out_dtype=np.uint8)
 br = gpu_filter(v, lambda a: cndi.maximum_filter(cndi.gaussian_filter(a.astype("float32"), 1), size=(1, 7, 7)), halo=4)
-core = (tex < 2.5) & (med > 145) & (med < 178) & cells_mask & ~dilate(cr, 5)
-core = keep_large(eopen(core, 4), 40000)
+# cells-only (6D2P): mottled chromatin (eosinophil-like) -> rougher nucleus (tex ~3); thin slab -> smaller seeds
+core = (tex < (2.5 if not NOCR else 3.5)) & (med > 145) & (med < 178) & cells_mask & ~dilate(cr, 5)
+core = keep_large(eopen(core, 4), 40000 if not NOCR else 10000)
 elev = gauss(sd1, 0.7)
 mk = np.zeros(v.shape, np.uint8)
 mk[erode(core, 1)] = 1
@@ -153,8 +160,8 @@ cell = np.zeros(v.shape, np.int32)
 cell[bb] = cell_b
 del elev, vb, cell_b
 shell = dilate(cr, 3) & ~cr
-ids, c = np.unique(cell[shell], return_counts=True)
-sel = (ids > 0) & (c > 500)
+ids, c = np.unique(cell[shell] if not NOCR else cell[cell > 0], return_counts=True)
+sel = (ids > 0) & (c > (500 if not NOCR else 1.0 / VX**3))   # cells-only: every nucleated cell >= 1 um3
 touch = ids[sel]
 log("cells", cell.max(), "touching crystal:", touch.tolist(), c[sel].tolist())
 cell = np.where(np.isin(cell, touch), cell, 0)

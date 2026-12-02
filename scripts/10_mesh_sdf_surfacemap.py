@@ -13,7 +13,7 @@ import fast_simplification as fs
 from PIL import Image
 from scipy import ndimage as ndi
 from skimage.measure import marching_cubes
-from xtal_lib import load, proc_dir, out_dir, ROOT, VX, NT
+from xtal_lib import load, proc_dir, out_dir, ROOT, VX, NT, clean_mesh
 
 run = sys.argv[1]
 D, O = proc_dir(run), out_dir(run)
@@ -36,7 +36,12 @@ def sdf_mesh(mask, step=1, target=None, sigma=0.7):
     m = mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
     s = edt.edt(m, parallel=NT) - edt.edt(~m, parallel=NT)
     s = ndi.gaussian_filter(s.astype(np.float32), sigma)[::step, ::step, ::step]
+    # open (no flat cap) where the object is cut by the edge of the volume: caps decimate into needles
+    opn = [(lo[a] == 0, hi[a] >= mask.shape[a]) for a in range(3)]
     s = np.pad(s, 1, constant_values=-5)
+    for a, (o0, o1) in enumerate(opn):
+        if o0: s[(slice(None),) * a + (0,)] = s[(slice(None),) * a + (1,)]
+        if o1: s[(slice(None),) * a + (-1,)] = s[(slice(None),) * a + (-2,)]
     v, f, _, _ = marching_cubes(s, 0.0)
     v = ((v - 1) * step + lo + OFF)[:, ::-1] * V10
     v[:, 1] *= -1
@@ -57,6 +62,7 @@ areas = {}
 def add(name, me, rgb):
     if me is None:
         return
+    me = clean_mesh(me)
     me.visual.face_colors = [*rgb, 255]
     scene.add_geometry(me, node_name=name, geom_name=name)
     areas[name] = round(float(me.area), 2)
@@ -96,18 +102,35 @@ def regularise(oc, osac):
     return c, s
 
 
-def occ_mesh(occ, b10, target):
-    """marching cubes at 50 % occupancy of native-resolution masks on the 10 nm grid (sub-voxel accurate)"""
-    o = np.pad(ndi.gaussian_filter(occ.astype(np.float32), 0.5), 1)  # (regularised already)
+def occ_mesh(occ, b10, target, near=None):
+    """surface at 50 % occupancy of the (regularised) native-resolution masks. Averaged to a 20 nm grid (the
+    occupancy average keeps the sub-voxel edge position), edge-padded so the surface stays OPEN where the object
+    leaves the imaged volume (flat caps there decimated into long needle triangles = stripes), small noise
+    fragments removed (thousands of them collapsed into garbage triangles), smoothed, then simplified.
+    near: crystal field -> faces lying on the crystal surface are dropped (sac inner wall coincided with the
+    crystal surface -> yellow/blue flicker)."""
+    o = ndi.gaussian_filter(occ, 0.7)
+    sh = [(k // 2) * 2 for k in o.shape]
+    o = o[:sh[0], :sh[1], :sh[2]].reshape(sh[0] // 2, 2, sh[1] // 2, 2, sh[2] // 2, 2).mean((1, 3, 5))
+    o = np.pad(o, 1, mode="edge")
     if o.max() < 0.5:
         return None
     v, f, _, _ = marching_cubes(o, 0.5)
-    v = ((v - 1) + np.array([b[0] for b in b10]) + OFF)[:, ::-1] * V10
+    v = (v - 1) * 2 + 0.5
+    if near is not None:
+        on = ndi.map_coordinates(near, v.T, order=1) > 0.3
+        f = f[~on[f].all(1)]
+    v = (v + np.array([b[0] for b in b10]) + OFF)[:, ::-1] * V10
     v[:, 1] *= -1
-    if target and len(f) > target:
-        v, f = fs.simplify(v.astype(np.float32), f.astype(np.int32), target_reduction=1 - target / len(f))
     me = trimesh.Trimesh(v, f, process=True)
-    trimesh.smoothing.filter_taubin(me, iterations=3)
+    parts = me.split(only_watertight=False)
+    sz = np.array([len(p.faces) for p in parts])
+    me = trimesh.util.concatenate([p for p, k in zip(parts, sz) if k >= max(2000, 0.01 * sz.max())])
+    print(" fragments", len(parts), "kept", int((sz >= max(2000, 0.01 * sz.max())).sum()), flush=True)
+    trimesh.smoothing.filter_taubin(me, iterations=10)
+    if target and len(me.faces) > target:
+        v, f = fs.simplify(me.vertices.astype(np.float32), me.faces.astype(np.int32), target_reduction=1 - target / len(me.faces))
+        me = trimesh.Trimesh(v, f, process=True)
     return me
 
 
@@ -115,7 +138,7 @@ if (D / "native_occ10.npz").exists():  # crystal + sac from the native-resolutio
     nat = np.load(D / "native_occ10.npz")
     oc_, os_ = regularise(nat["crystal"], nat["sac"])
     add("crystal", occ_mesh(oc_, nat["bbox10"], 50000), C["crystal"])
-    add("vacuole_crystal", occ_mesh(os_, nat["bbox10"], 60000), C["vacuole"])
+    add("vacuole_crystal", occ_mesh(os_, nat["bbox10"], 60000, near=oc_), C["vacuole"])
     del oc_, os_
     print("crystal + sac meshes from native resolution", flush=True)
 else:
@@ -137,6 +160,9 @@ json.dump(areas, open(E / "mesh_hq_areas_um2.json", "w"), indent=1)
 print("hq scene MB", round((O / "scene_hq.glb").stat().st_size / 1e6, 1), flush=True)
 
 # ---------------- (b) crystal surface map
+import os
+if os.environ.get("NOMAP"):   # map unchanged by new meshes (10 nm labels); 6M ran out of memory here
+    print("surface map skipped", flush=True); sys.exit(0)
 zz, yy, xx = np.where(edt.edt(~cr, parallel=NT) <= 32)
 bb = np.s_[zz.min():zz.max() + 1, yy.min():yy.max() + 1, xx.min():xx.max() + 1]
 crb, cellb, vacb, denb = cr[bb], cells[bb], vac[bb] & ~cr[bb], dense[bb]

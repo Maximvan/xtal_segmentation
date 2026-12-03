@@ -5,11 +5,12 @@ mid-grey band directly around the crystal (darker than resin / cytoplasm, lighte
 membrane on its outside. v2 (after v1 made a ring in the darker resin halo and speckles in the cytoplasm), purely from
 the image, no trained classifier and no imposed shell:
   * grey g2 = 10 nm image smoothed 20 nm. Sac grey statistics from this sample's existing sac (median s_med, 2nd
-    percentile s_lo); resin level per slice; cytoplasm median c_med (in cells, 300-1000 nm from the crystal)
+    percentile s_lo); resin median r_med (labelled resin 300-1000 nm from the crystal, saturated padding excluded); cytoplasm median c_med (in cells, 300-1000 nm from the crystal)
   * outside cells: sac-like if s_lo <= g2 < (s_med + resin) / 2     (halfway to resin: excludes the shading halo)
   * inside cells : sac-like if s_lo <= g2 < (s_med + c_med) / 2     (only if c_med - s_med >= MIN_CONTRAST, else none)
   * never crystal or nucleus; within R_FREE of the crystal; per-slice opening r = 3 (30 nm) removes thin membranes and
-    specks; kept only when 6-connected to the crystal / existing sac
+    specks; kept only when 6-connected to the crystal / existing sac; in cells, added parts that stick out of the
+    crystal+sac shape narrower than 200 nm (opening r = 100 nm: attached organelles) are dropped
   * membrane: voxels <= 20 nm outside the new sac that are darker than the band threshold (the dark rim) are added
 Existing sac is kept (only additions). native_occ10.npz: sac updated, original kept as sac_orig (rerun starts from it).
 QC 03_Output/<run>/qc/sac29_montage.png: blue = crystal, orange = sac before, yellow = sac after.
@@ -47,7 +48,19 @@ def slab(a0, a1):
 
 
 MIN_CONTRAST = 15
-disk3 = np.zeros((1, 7, 7), bool); yy, xx = np.mgrid[-3:4, -3:4]; disk3[0] = yy ** 2 + xx ** 2 <= 9
+R_BUMP = 10                     # 100 nm: in-cell additions sticking out of (crystal + sac) narrower than 200 nm are dropped
+
+
+def open2d(m, r):
+    """per-slice binary opening with a disk of radius r (via distance transforms)"""
+    out = np.zeros_like(m)
+    for k in range(m.shape[0]):
+        if m[k].any():
+            er = edt.edt(m[k], parallel=NT) > r
+            out[k] = edt.edt(~er, parallel=NT) <= r if er.any() else False
+    return out
+
+
 # sample statistics: sac grey (existing sac >= 20 nm from the crystal) and cytoplasm grey (300-1000 nm from it)
 rng = np.random.default_rng(0); Gs, Gc, Rs = [], [], []
 for z0 in range(0, nz, 256):
@@ -56,15 +69,15 @@ for z0 in range(0, nz, 256):
         continue
     ms = (sac0[z0:z1].astype(np.float32) > 0.5) & (d >= 2) & ~cr
     mc = (lab >= 10) & (lab < 30) & (d > R_FREE) & (d <= 100)
-    for m_, X in ((ms, Gs), (mc, Gc)):
+    mr = (lab == 1) & (d > R_FREE) & (d <= 100) & (g < 250)       # resin near (not at) the crystal, no saturated padding
+    for m_, X in ((ms, Gs), (mc, Gc), (mr, Rs)):
         idx = np.flatnonzero(m_)
         if idx.size:
             X.append(g.ravel()[rng.choice(idx, min(40000, idx.size), replace=False)])
-    Rs.append(res)
 Gs, Gc, Rs = np.concatenate(Gs), np.concatenate(Gc), np.concatenate(Rs)
-s_med, s_lo, c_med = float(np.median(Gs)), float(np.percentile(Gs, 2)), float(np.median(Gc))
+s_med, s_lo, c_med, r_med = (float(np.median(Gs)), float(np.percentile(Gs, 2)), float(np.median(Gc)), float(np.median(Rs)))
 incell_ok = c_med - s_med >= MIN_CONTRAST
-print(f"sac grey median {s_med:.0f} (2% {s_lo:.0f}); cytoplasm {c_med:.0f}; resin {np.median(Rs):.0f}; "
+print(f"sac grey median {s_med:.0f} (2% {s_lo:.0f}); cytoplasm {c_med:.0f}; resin {r_med:.0f}; "
       f"in-cell sac/cytoplasm contrast {c_med - s_med:.0f} -> in-cell additions {'on' if incell_ok else 'OFF'}", flush=True)
 for z0 in range(0, nz, 64):
     z1 = min(z0 + 64, nz); a0, a1 = max(z0 - HALO, 0), min(z1 + HALO, nz)
@@ -72,14 +85,18 @@ for z0 in range(0, nz, 64):
         continue
     cr, g, sd, tissue, lab, d, res = slab(a0, a1)
     incell = (lab >= 10) & (lab < 30); nuc = lab >= 30
-    thr = np.where(incell, (s_med + c_med) / 2 if incell_ok else -1.0, (s_med + res[:, None, None]) / 2)
+    thr = np.where(incell, (s_med + c_med) / 2 if incell_ok else -1.0, (s_med + r_med) / 2)
     band = (g >= s_lo) & (g < thr) & ~cr & ~nuc & (d <= R_FREE)
-    band = ndi.binary_opening(band, disk3)
+    band = open2d(band, 3)
     s0 = sac0[a0:a1].astype(np.float32) > 0.5
     cand = band | s0
     comp = cc3d.connected_components(cand | cr, connectivity=6)
     keep = np.unique(comp[cr]); keep = keep[keep > 0]
     new = np.isin(comp, keep) & cand & ~cr
+    bump = new & incell & ~s0 & ~open2d(new | cr, R_BUMP)    # organelles attached to the envelope
+    new &= ~bump
+    comp = cc3d.connected_components(new | cr, connectivity=6)
+    keep = np.unique(comp[cr]); keep = keep[keep > 0]; new = np.isin(comp, keep) & ~cr
     rim = ndi.binary_dilation(new, np.ones((1, 5, 5), bool)) & ~new & ~cr & ~nuc & (g < thr)
     new |= rim
     blk = sac[z0:z1]; nb = new[z0 - a0:z1 - a0] & (blk.astype(np.float32) <= 0.5)

@@ -58,7 +58,7 @@ button[aria-pressed=true] { background: var(--accent); color: var(--stage); bord
   display: flex; flex-direction: column; gap: 8px;
 }
 #slices[hidden] { display: none; }
-#sliceCanvas { width: 100%; height: auto; border-radius: 4px; background: #000; image-rendering: auto; cursor: ns-resize; }
+#sliceCanvas { width: 100%; height: auto; border-radius: 4px; background: #000; image-rendering: auto; cursor: crosshair; }
 .shead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .shead b { font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--muted); align-items: center; }
@@ -131,8 +131,9 @@ button[aria-pressed=true] { background: var(--accent); color: var(--stage); bord
     <label><input type="checkbox" id="sOutl" checked>Outlines</label>
     <label><input type="checkbox" id="sIn3d" checked>Show slice in 3D</label>
     <label><input type="checkbox" id="sCut">Cut 3D at slice</label>
+    <label><input type="checkbox" id="sLock">Lock 3D view to slice</label>
   </div>
-  <p class="note" style="margin:0">Scroll on the image or use the arrow keys to step. Every slice shown is 10 nm thick; spacing between shown slices is given above. Pixels 20 nm.</p>
+  <p class="note" style="margin:0">Synced with 3D: click on a 3D surface to jump to that slice; hover or click the image to put the yellow marker in 3D. Scroll on the image or use the arrow keys to step. Every slice shown is 10 nm thick; spacing between shown slices is given above. Pixels 20 nm.</p>
 </aside>
 <div id="scale"><div id="scaleBar" style="width:80px"></div><span id="scaleLbl">1 µm</span></div>
 
@@ -320,10 +321,21 @@ renderer.domElement.addEventListener("pointerup", e => {
   const r = renderer.domElement.getBoundingClientRect();
   mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const hit = ray.intersectObjects(meshes.filter(m => m.visible), false)[0];
+  // with "cut at slice" on, ignore hits in the clipped-away part (raycasting ignores clipping planes)
+  const cut = sm && !slicesEl.hidden && document.getElementById("sCut").checked;
+  const hit = ray.intersectObjects(meshes.filter(m => m.visible), false)
+    .find(h => !cut || h.point.z <= slicePlane.constant + 1e-3);
   const v = hit && vols[hit.object.userData.name];
   document.getElementById("picked").textContent = hit
     ? `Selected: ${nice(hit.object.userData.name)}${v != null ? " · " + v.toFixed(2) + " µm³" : ""}` : "";
+  // 3D -> slices: jump to the slice through the clicked point and mark it (not in exploded view: meshes moved)
+  if (hit && sm && !slicesEl.hidden && !exploded) {
+    const p = hit.point;
+    setMarker(p.x, p.y, p.z);
+    let best = 0;
+    sm.z_um.forEach((z, i) => { if (Math.abs(z - p.z) < Math.abs(sm.z_um[best] - p.z)) best = i; });
+    sSl.value = best; showSlice(best);
+  }
 });
 
 document.getElementById("hide").onclick = e => {
@@ -344,7 +356,7 @@ function group(g) {
 }
 async function openSlices(run) {
   slicesEl.hidden = false; document.getElementById("sliceBtn").setAttribute("aria-pressed", true);
-  sm = null; sGroups = {};
+  sm = null; sGroups = {}; mk = null; pinned = false; marker.visible = false;
   document.getElementById("sliceInfo").textContent = "Loading…";
   try { sm = await fetch(`slices/${run}/meta.json`).then(r => { if (!r.ok) throw 0; return r.json(); }); }
   catch (e) { document.getElementById("sliceInfo").textContent = "No slices exported for this sample yet."; sCanvas.width = 10; return; }
@@ -372,14 +384,68 @@ async function showSlice(i) {
   const z = sm.z_um[i];
   document.getElementById("sliceInfo").textContent =
     `slice ${sm.z_index[i]} · z ${z.toFixed(2)} µm · ${i + 1}/${sm.n} (every ${(sm.k * 10)} nm)`;
+  drawMarker2d();
   if (plane3d) { plane3d.position.z = z; plane3d.visible = document.getElementById("sIn3d").checked; sTex.needsUpdate = true; }
   slicePlane.constant = z + 0.001;
+  if (document.getElementById("sLock").checked) {          // keep the 3D camera facing the slice, moving with it
+    const dz = z - controls.target.z; controls.target.z += dz; camera.position.z += dz;
+  }
   if (i + 1 < sm.n) group(Math.floor((i + 1) / sm.per_file));   // prefetch
 }
+// ---- 2D <-> 3D sync: one marker (yellow, colour-blind safe) shown on the slice image and in 3D
+const marker = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14),
+  new THREE.MeshBasicMaterial({ color: 0xf0e442, depthTest: false, transparent: true }));
+marker.renderOrder = 10; marker.visible = false; scene.add(marker);
+let mk = null;                                    // marker position in 3D (um)
+function setMarker(x, y, z) {
+  mk = { x, y, z }; marker.position.set(x, y, z); marker.visible = true;
+  marker.scale.setScalar(size ? Math.max(size.x, size.y, size.z) * 0.006 : 0.05);
+}
+function drawMarker2d() {
+  if (!mk || !sm) return;
+  const u = (mk.x - sm.x0_um) / sm.px_um, v = (-mk.y - sm.y0_um) / sm.px_um;
+  const onSlice = Math.abs(mk.z - sm.z_um[+sSl.value]) <= sm.k * 0.01 / 2 + 1e-6;
+  sCtx.save(); sCtx.strokeStyle = "rgb(240,228,66)"; sCtx.lineWidth = 1.5;
+  sCtx.setLineDash(onSlice ? [] : [4, 3]);        // dashed = marker lies on another slice
+  sCtx.beginPath(); sCtx.moveTo(u - 12, v); sCtx.lineTo(u - 4, v); sCtx.moveTo(u + 4, v); sCtx.lineTo(u + 12, v);
+  sCtx.moveTo(u, v - 12); sCtx.lineTo(u, v - 4); sCtx.moveTo(u, v + 4); sCtx.lineTo(u, v + 12); sCtx.stroke();
+  sCtx.restore();
+}
+function canvasToUm(e) {
+  const r = sCanvas.getBoundingClientRect();
+  const u = (e.clientX - r.left) / r.width * sm.w, v = (e.clientY - r.top) / r.height * sm.h;
+  return [sm.x0_um + u * sm.px_um, -(sm.y0_um + v * sm.px_um), sm.z_um[+sSl.value]];
+}
+let pinned = false;                               // click pins the marker; hover moves it until then
+sCanvas.addEventListener("pointermove", e => {
+  if (!sm || pinned) return;
+  setMarker(...canvasToUm(e)); showSlice(+sSl.value);
+});
+sCanvas.addEventListener("click", e => { if (!sm) return; pinned = !pinned; setMarker(...canvasToUm(e)); showSlice(+sSl.value); });
+sCanvas.addEventListener("pointerleave", () => { if (!pinned) { mk = null; marker.visible = false; showSlice(+sSl.value); } });
+function faceSlice() {                            // 3D camera looks straight at the slice, framed like the image
+  if (!sm) return;
+  const W = sm.w * sm.px_um, H = sm.h * sm.px_um, z = sm.z_um[+sSl.value];
+  const cx = sm.x0_um + W / 2, cy = -(sm.y0_um + H / 2);
+  const half = Math.max(H, W / camera.aspect) / 2 * 1.08;
+  const d = half / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  controls.target.set(cx, cy, z); camera.up.set(0, 1, 0); camera.position.set(cx, cy, z + d);
+  camera.lookAt(controls.target); controls.update();
+}
+document.getElementById("sLock").onchange = e => {
+  if (e.target.checked) { document.getElementById("sCut").checked = true; updateClip(); faceSlice(); }
+};
+window.addEventListener("keydown", e => {
+  if (!sm || slicesEl.hidden || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  if (e.target.tagName === "INPUT" && e.target !== sSl) return;
+  if (e.target === sSl) return;                   // the slider handles its own arrow keys (oninput)
+  e.preventDefault();
+  sSl.value = +sSl.value + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1); showSlice(+sSl.value);
+});
 document.getElementById("sliceBtn").onclick = () => {
   if (slicesEl.hidden) openSlices(curRun);
   else { slicesEl.hidden = true; document.getElementById("sliceBtn").setAttribute("aria-pressed", false);
-         if (plane3d) plane3d.visible = false; updateClip(); }
+         if (plane3d) plane3d.visible = false; marker.visible = false; updateClip(); }
 };
 sSl.oninput = () => showSlice(+sSl.value);
 sCanvas.addEventListener("wheel", e => { e.preventDefault(); sSl.value = +sSl.value + (e.deltaY > 0 ? 1 : -1); showSlice(+sSl.value); }, { passive: false });

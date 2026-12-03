@@ -88,8 +88,10 @@ Xn, Xc = sample(L20 >= 30), sample((L20 >= 10) & (L20 < 30))
 mn, mc = Xn.mean(0), Xc.mean(0)
 W = np.linalg.solve(np.cov(np.vstack([Xn - mn, Xc - mc]).T), mn - mc); b = -W @ (mn + mc) / 2
 GLO = float(np.percentile(Xn[:, 0], 1))                         # darker than chromatin = granules / debris
-# strict: more chromatin-like than 97 % of the labelled cytoplasm (classifier error ~10-16 % at 0)
-TH = max(0.0, float(np.percentile(Xc @ W + b, 97)))
+# strict: more chromatin-like than 97 % of the labelled cytoplasm (classifier error ~10-16 % at 0) ...
+# ... but the "cytoplasm" labels contain the missed nucleus (run0110 cell 1), so also cap it where 70 % of the
+# labelled nucleus passes
+TH = max(0.0, min(float(np.percentile(Xc @ W + b, 97)), float(np.percentile(Xn @ W + b, 30))))
 print(f"nucleus-like threshold {TH:.2f}; labelled nucleus above it: {float(((Xn @ W + b) > TH).mean()):.2f}", flush=True)
 NL = np.zeros(L20.shape, bool)
 for z0 in range(0, sh[0], 128):

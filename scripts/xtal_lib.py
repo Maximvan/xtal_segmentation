@@ -163,7 +163,10 @@ def clean_mesh(me, k=8.0):
     t = me.triangles
     ed = np.stack([np.linalg.norm(t[:, 1] - t[:, 0], axis=1), np.linalg.norm(t[:, 2] - t[:, 1], axis=1),
                    np.linalg.norm(t[:, 0] - t[:, 2], axis=1)], 1)
-    bad = (ed.max(1) > k * np.median(ed)) & (ed.max(1) / np.maximum(ed.min(1), 1e-9) > k)
+    md, mx = np.median(ed), ed.max(1)
+    bad = (mx > k * md) & (mx / np.maximum(ed.min(1), 1e-9) > k)
+    # needles: long AND thin (height on the longest edge < 1/k of it) - e.g. 1.2/1.6/2.8 um edges, 13 nm high
+    bad |= (mx > 4 * md) & (2 * me.area_faces / np.maximum(mx, 1e-9) < mx / k)
     if bad.any():
         col = me.visual.face_colors[0] if me.visual.kind == "face" else None
         me = trimesh.Trimesh(me.vertices, me.faces[~bad], process=True)

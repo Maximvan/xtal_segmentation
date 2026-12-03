@@ -8,7 +8,7 @@ are cut out as holes. Fix:
   nuclei : nucleus-like texture (linear classifier on smoothed grey + local std, trained on this sample's labelled
            nucleus vs cytoplasm) inside the cell, >= 150 nm from the crystal (sac band looks nucleus-like) and not
            sac; pieces connected (26) to the labelled nucleus, or >= LOBE_UM3 on their own, are added. Then holes
-           (light chromatin) enclosed in 3D or in any XY / XZ / YZ section are filled, and the outline is smoothed
+           (light chromatin) enclosed in 3D or in the XY section are filled, and the outline is smoothed
            at 10 nm. Nucleus stays inside its cell.
 lab10.npz is updated (first original kept as lab10_before28.npz). QC: 03_Output/<run>/qc/fix28_montage.png
   (orange = nucleus before, blue = nucleus after, white = cell outline after, yellow fill = tissue added to a cell)
@@ -126,8 +126,9 @@ for i in ids:
                 nn[z][sl] |= lb[sl] == j
     del br
     nn = ndi.binary_fill_holes(nn)
-    for ax in range(3):                                     # light chromatin enclosed in any section
-        nn = np.moveaxis(np.stack([ndi.binary_fill_holes(s) for s in np.moveaxis(nn, ax, 0)]), 0, ax)
+    # light chromatin enclosed in the XY section (image plane). XZ / YZ fills are NOT used: gaps between lobes that
+    # curve in z look enclosed there and became rectangular strips in XY
+    nn = np.stack([ndi.binary_fill_holes(s_) for s_ in nn])
     nn &= cmb
     sub = L20[bb]; sub[cmb] = np.where(nn[cmb], 30 + i, 10 + i)
     st[i] = bb

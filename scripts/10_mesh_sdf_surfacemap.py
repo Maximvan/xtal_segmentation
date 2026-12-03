@@ -185,8 +185,17 @@ if NATIVE:  # crystal + sac at native resolution (22, 25)
     oc_, os_ = regularise(nat["crystal"], nat["sac"])
     if not PUB:   # exactly what is meshed -> slice browser outlines (26)
         np.savez_compressed(D / "native_reg10.npz", crystal=oc_ > 0.5, sac=os_ > 0.5, bbox10=nat["bbox10"])
-    add("crystal", occ_mesh(oc_, nat["bbox10"], 50000 * MUL), C["crystal"])
-    add("vacuole_crystal", occ_mesh(os_, nat["bbox10"], 60000 * MUL, near=oc_), C["vacuole"])
+    mc_ = occ_mesh(oc_, nat["bbox10"], 50000 * MUL)
+    add("crystal", mc_, C["crystal"])
+    ms_ = occ_mesh(os_, nat["bbox10"], 60000 * MUL, near=oc_)
+    if ms_ is not None and mc_ is not None:   # sac pieces > 300 nm from the crystal (e.g. stray block in the top layer)
+        from scipy.spatial import cKDTree
+        tr = cKDTree(np.asarray(mc_.vertices))
+        parts = ms_.split(only_watertight=False)
+        keep = [q for q in parts if tr.query(np.asarray(q.vertices)[::5])[0].min() <= 0.3]
+        print(" sac pieces far from the crystal dropped:", len(parts) - len(keep), flush=True)
+        ms_ = trimesh.util.concatenate(keep) if keep else None
+    add("vacuole_crystal", ms_, C["vacuole"])
     del oc_, os_, nat
     print("crystal + sac meshes from native resolution", flush=True)
 else:

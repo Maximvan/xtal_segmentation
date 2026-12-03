@@ -166,7 +166,8 @@ def clean_mesh(me, k=8.0):
     md, mx = np.median(ed), ed.max(1)
     bad = (mx > k * md) & (mx / np.maximum(ed.min(1), 1e-9) > k)
     # needles: long AND thin (height on the longest edge < 1/k of it) - e.g. 1.2/1.6/2.8 um edges, 13 nm high
-    bad |= (mx > 4 * md) & (2 * me.area_faces / np.maximum(mx, 1e-9) < mx / k)
+    h = 2 * me.area_faces / np.maximum(mx, 1e-9)
+    bad |= (mx > 4 * md) & ((h < mx / k) | (h < 0.5 * md))
     if bad.any():
         col = me.visual.face_colors[0] if me.visual.kind == "face" else None
         me = trimesh.Trimesh(me.vertices, me.faces[~bad], process=True)

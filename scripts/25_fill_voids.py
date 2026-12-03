@@ -1,4 +1,4 @@
-"""25 - Fill machine-artefact voids in the crystal (bright slit-like holes / lines from the FIB-SEM, not biology).
+"""25 - Fill machine-artefact voids in the crystal (bright slit-like holes / lines and vertical curtaining streaks from the FIB-SEM, not biology).
 
 They are excluded from the crystal by every intensity rule and show up in 3D as notches and rings. Per slice:
 voxels that lie inside a 150 nm closing of the crystal outline AND are brighter than resin (+20 grey; the voids
@@ -15,6 +15,7 @@ from PIL import Image
 from scipy import ndimage as ndi
 
 R = 15                                                      # closing radius, 10 nm px
+L = 61                                                      # streak bridge length along x, 10 nm px (610 nm)
 DISK = cp.asarray((np.hypot(*np.mgrid[-R:R + 1, -R:R + 1]) <= R)[None])
 for run in sys.argv[1:]:
     D = proc_dir(run)
@@ -25,7 +26,7 @@ for run in sys.argv[1:]:
     b = n["bbox10"]; lo = json.load(open(D / "crop10.json"))["lo10"]
     raw = tifffile.memmap(RUNS[run]["bin2"])
     occ = occ0.copy()
-    added = 0
+    added = 0; best = (0, 0)
     for z0 in range(0, occ.shape[0], 48):
         z1 = min(z0 + 48, occ.shape[0])
         m = cp.asarray(occ0[z0:z1].astype(np.float32) > 0.5)
@@ -39,9 +40,15 @@ for run in sys.argv[1:]:
         bright = cndi.binary_dilation(a > (res[:, None, None] + 20), structure=cp.ones((1, 7, 7), bool))
         cl = cndi.binary_closing(cp.pad(m, ((0, 0), (R + 1, R + 1), (R + 1, R + 1))), structure=DISK)[:, R + 1:-R - 1, R + 1:-R - 1]
         m2 = m | (cl & bright)
+        # FIB curtaining streaks run along y (image columns) and split the crystal into two halves; the crystal
+        # section is convex, so a horizontal line closing (along x) bridges the streak without changing the outline
+        m2 = m2 | cndi.binary_closing(cp.pad(m2, ((0, 0), (0, 0), (L + 1, L + 1))),
+                                      structure=cp.ones((1, 1, L), bool))[:, :, L + 1:-L - 1]
         m2 = cp.stack([cndi.binary_fill_holes(s) for s in m2])
         new = cp.asnumpy(m2 & ~m)
         added += int(new.sum())
+        ps = new.sum((1, 2))
+        if ps.max() > best[0]: best = (int(ps.max()), z0 + int(ps.argmax()))
         blk = occ[z0:z1]; blk[new] = 1.0
     n["crystal_orig"] = occ0; n["crystal"] = occ          # occ is float16 already (no copy)
     np.savez_compressed(D / "native_occ10.npz", **n)
@@ -59,3 +66,9 @@ for run in sys.argv[1:]:
         rgb[m_ & ~ndi.binary_erosion(m_)] = col
     Q = ROOT / f"03_Output/{run}/qc"; Q.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgb).save(Q / f"voidfill_xz_y{y}.png")
+    zq = best[1]                                          # xy section with the largest fill (streaks)
+    img = np.asarray(raw[lo[0] + b[0][0] + zq, lo[1] + b[1][0]:lo[1] + b[1][1], lo[2] + b[2][0]:lo[2] + b[2][1]])
+    img = img[:occ.shape[1], :occ.shape[2]]; rgb = np.stack([img] * 3, -1)
+    for m_, col in ((occ0[zq] > 0.5, (230, 159, 0)), (occ[zq] > 0.5, (0, 114, 178))):
+        rgb[m_ & ~ndi.binary_erosion(m_)] = col
+    Image.fromarray(rgb).save(Q / f"voidfill_xy_z{zq}.png")

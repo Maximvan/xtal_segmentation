@@ -131,9 +131,9 @@ button[aria-pressed=true] { background: var(--accent); color: var(--stage); bord
     <label><input type="checkbox" id="sOutl" checked>Outlines</label>
     <label><input type="checkbox" id="sIn3d" checked>Show slice in 3D</label>
     <label><input type="checkbox" id="sCut">Cut 3D at slice</label>
-    <label><input type="checkbox" id="sLock">Lock 3D view to slice</label>
+    <label title="3D camera faces the slice; the model is cut to a thin slab at the slice, so its outlines lie on the raw image"><input type="checkbox" id="sLock" checked>Section view (3D on the slice)</label>
   </div>
-  <p class="note" style="margin:0">Synced with 3D: click on a 3D surface to jump to that slice; hover or click the image to put the yellow marker in 3D. Scroll on the image or use the arrow keys to step. Every slice shown is 10 nm thick; spacing between shown slices is given above. Pixels 20 nm.</p>
+  <p class="note" style="margin:0">Section view: the 3D faces the slice and shows the model only in a thin slab at that slice, so its outlines lie on the raw image (rotate to see it at an angle; untick for the full model). Synced with 3D: click on a 3D surface to jump to that slice; hover or click the image to put the yellow marker in 3D. Scroll on the image or use the arrow keys to step. Every slice shown is 10 nm thick; spacing between shown slices is given above. Pixels 20 nm.</p>
 </aside>
 <div id="scale"><div id="scaleBar" style="width:80px"></div><span id="scaleLbl">1 µm</span></div>
 
@@ -288,7 +288,9 @@ function updateClip() {
   const ax = axisSel.value;
   const planes = [];
   if (ax !== "none") planes.push(clipPlane);
-  if (!slicesEl.hidden && document.getElementById("sCut").checked && sm) planes.push(slicePlane);
+  const open = !slicesEl.hidden && sm;
+  if (open && document.getElementById("sLock").checked) planes.push(slicePlane, slabLo);   // thin slab at the slice
+  else if (open && document.getElementById("sCut").checked) planes.push(slicePlane);
   meshes.forEach(m => { m.material.clippingPlanes = planes; m.material.needsUpdate = true; });
   if (ax === "none" || !box) return;
   const n = new THREE.Vector3(ax === "x" ? -1 : 0, ax === "y" ? -1 : 0, ax === "z" ? -1 : 0);
@@ -322,9 +324,10 @@ renderer.domElement.addEventListener("pointerup", e => {
   mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
   // with "cut at slice" on, ignore hits in the clipped-away part (raycasting ignores clipping planes)
-  const cut = sm && !slicesEl.hidden && document.getElementById("sCut").checked;
+  const cut = sm && !slicesEl.hidden && (document.getElementById("sCut").checked || document.getElementById("sLock").checked);
   const hit = ray.intersectObjects(meshes.filter(m => m.visible), false)
-    .find(h => !cut || h.point.z <= slicePlane.constant + 1e-3);
+    .find(h => !cut || (h.point.z <= slicePlane.constant + 1e-3 &&
+                        (!document.getElementById("sLock").checked || h.point.z >= -slabLo.constant - 1e-3)));
   const v = hit && vols[hit.object.userData.name];
   document.getElementById("picked").textContent = hit
     ? `Selected: ${nice(hit.object.userData.name)}${v != null ? " · " + v.toFixed(2) + " µm³" : ""}` : "";
@@ -346,7 +349,8 @@ document.getElementById("hide").onclick = e => {
 // ---- slice browser: raw FIB-SEM slices + outlines (26), current slice as a textured plane in 3D
 const slicesEl = document.getElementById("slices"), sCanvas = document.getElementById("sliceCanvas");
 const sCtx = sCanvas.getContext("2d"), sSl = document.getElementById("sliceSl");
-const slicePlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+const slicePlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);   // keeps z <= constant
+const slabLo = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);         // keeps z >= -constant (section view)
 let sm = null, sGroups = {}, plane3d = null, sTex = null;
 const LEG = { crystal: "Crystal", sac: "Sac", cell: "Cell membrane", nucleus: "Nucleus" };
 function loadImg(src) { return new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = src; }); }
@@ -372,6 +376,7 @@ async function openSlices(run) {
   plane3d.position.set(sm.x0_um + W / 2, -(sm.y0_um + H / 2), 0);
   plane3d.renderOrder = 0; scene.add(plane3d);
   showSlice(+sSl.value); updateClip();
+  if (document.getElementById("sLock").checked) faceSlice();    // jump the 3D view to the section
 }
 let sReq = 0;
 async function showSlice(i) {
@@ -385,8 +390,11 @@ async function showSlice(i) {
   document.getElementById("sliceInfo").textContent =
     `slice ${sm.z_index[i]} · z ${z.toFixed(2)} µm · ${i + 1}/${sm.n} (every ${(sm.k * 10)} nm)`;
   drawMarker2d();
-  if (plane3d) { plane3d.position.z = z; plane3d.visible = document.getElementById("sIn3d").checked; sTex.needsUpdate = true; }
-  slicePlane.constant = z + 0.001;
+  // section view: model cut to a slab of +-t around the slice (t = half the shown-slice spacing, >= 30 nm);
+  // the raw image sits just behind the slab, so the model's outline is drawn on top of it
+  const lock = document.getElementById("sLock").checked, t = Math.max(0.03, sm.k * 0.01 / 2);
+  if (plane3d) { plane3d.position.z = lock ? z - t - 0.002 : z; plane3d.visible = document.getElementById("sIn3d").checked; sTex.needsUpdate = true; }
+  slicePlane.constant = lock ? z + t : z + 0.001; slabLo.constant = -(z - t);
   if (document.getElementById("sLock").checked) {          // keep the 3D camera facing the slice, moving with it
     const dz = z - controls.target.z; controls.target.z += dz; camera.position.z += dz;
   }
@@ -433,7 +441,7 @@ function faceSlice() {                            // 3D camera looks straight at
   camera.lookAt(controls.target); controls.update();
 }
 document.getElementById("sLock").onchange = e => {
-  if (e.target.checked) { document.getElementById("sCut").checked = true; updateClip(); faceSlice(); }
+  updateClip(); showSlice(+sSl.value); if (e.target.checked) faceSlice();
 };
 window.addEventListener("keydown", e => {
   if (!sm || slicesEl.hidden || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;

@@ -3,7 +3,7 @@
 Sample: stack size, native voxel, crystal volume (native edges, 22), crystal surface (mesh, open where the crystal
 leaves the imaged volume), crystal cut by the stack edge?, cells on the crystal, covered fraction, sac volume
 (native), sac on the crystal surface, sac thickness (10 nm grid).
-Cell: volume, which stack faces cut it + % of its surface there, nucleus volume + lobes, mitochondria count/volume, share of
+Cell: volume, which stack faces cut it + % of its surface there, nucleus volume + lobes, share of
 the crystal surface covered.
 Outputs: 03_Output/summary/{samples,cells}.csv + tables.md
 usage: python 23_cross_sample_table.py
@@ -44,17 +44,13 @@ for run in RUNS:
         return " ".join(tags) or "none", round(100 * float((surf & edge).sum()) / max(surf.sum(), 1), 1)
     E = json.load(open(D / "native_edges.json")) if (D / "native_edges.json").exists() else {}
     ids = sorted(int(i) - 10 for i in np.unique(L) if 10 <= i < 30)
-    mito = load(D / "mito10").astype(bool) if (D / "mito10.npz").exists() else np.zeros_like(cr)
-    mlab = cc3d.connected_components(mito, connectivity=26) if mito.any() else np.zeros(L.shape, np.uint32)
     for i in ids:
         cm = (L == 10 + i) | (L == 30 + i)
         nm = L == 30 + i
         lobes = cc3d.connected_components(nm[::2, ::2, ::2], connectivity=6).max() if nm.any() else 0
-        mids = np.unique(mlab[cm & mito]); mids = mids[mids > 0]
         sides, cutpct = cutinfo(c20 == i)
         C.append(dict(sample=run, cell=i, cell_um3=round(cm.sum() * 1e-6, 1), cut_sides=sides, cut_surface_pct=cutpct,
                       nucleus_um3=round(nm.sum() * 1e-6, 1), nucleus_lobes=int(lobes),
-                      mito_n=int(len(mids)), mito_um3=round(float((cm & mito).sum()) * 1e-6, 2),
                       crystal_surface_covered_pct=round(100 * sf.get(f"surface_fraction_cell_{i}", 0), 1) if has_cr else ""))
     S.append(dict(sample=run, native_voxel_nm=NATIVE.get(run, ""),
                   stack_um="x".join(f"{s * 0.01:.1f}" for s in sh),

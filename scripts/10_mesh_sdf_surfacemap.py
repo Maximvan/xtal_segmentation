@@ -197,12 +197,7 @@ bc, bn = min(100000, 300000 // max(len(ids), 1)) * MUL, min(45000, 135000 // max
 for k, i in enumerate(ids):
     add(f"cell_{i}", sdf_mesh(cells == i, step=2, target=bc), CELLC[k % len(CELLC)])
     add(f"nucleus_cell{i}", sdf_mesh(L == 30 + i, step=2, target=bn), C["nucleus"])
-add("mitochondria", sdf_mesh(load(D / "mito10") > 0, target=50000, sigma=0.5), C["mito"])
-add("granules", sdf_mesh(load(D / "gran10").astype(bool), target=40000, sigma=0.5), C["granules"])
-# dense material layer disabled (2026-11-26): picks up membranes / curtaining outside run0910, not validated
-for ply in sorted((O / "clem").glob("*.ply")) if (O / "clem").exists() else []:  # CLEM LM channels (19)
-    me = trimesh.load(ply)
-    add(f"LM_{ply.stem}", me, tuple(int(x) for x in me.visual.face_colors[0][:3]))
+# only crystal, sac, cells and nuclei are kept (2026-12-03: mitochondria, granules, dense material, LM dropped)
 if PUB:
     scene.export(O / "scene_pub.glb")
     print("publication scene MB", round((O / "scene_pub.glb").stat().st_size / 1e6, 1), flush=True)

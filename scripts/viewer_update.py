@@ -18,6 +18,11 @@ if (D / "native_edges.json").exists():
     d["surface"] = S
     d["volumes"]["crystal"] = round(E["crystal_um3_native"], 2)
     d["volumes"]["vacuole_crystal"] = round(E["sac_um3_native"], 2)
+    for k in ("mitochondria", "dense_on_crystal", "granules", "other_vacuoles"):   # only crystal/sac/cells/nuclei
+        d["volumes"].pop(k, None)
+    for k in [k for k in S if k.startswith("dense_")]:
+        S.pop(k)
+    d.pop("per_cell", None)
     json.dump(d, open(p, "w"), indent=1)
 subprocess.run([sys.executable, str(ROOT / "scripts/shrink_glb.py"), r, "14"], check=True)
 print(r, "viewer files updated", flush=True)

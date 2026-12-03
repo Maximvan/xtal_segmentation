@@ -390,9 +390,9 @@ async function showSlice(i) {
   document.getElementById("sliceInfo").textContent =
     `slice ${sm.z_index[i]} · z ${z.toFixed(2)} µm · ${i + 1}/${sm.n} (every ${(sm.k * 10)} nm)`;
   drawMarker2d();
-  // section view: model cut to a slab of +-t around the slice (t = half the shown-slice spacing, >= 30 nm);
+  // section view: model cut to a slab of +-30 nm around the slice;
   // the raw image sits just behind the slab, so the model's outline is drawn on top of it
-  const lock = document.getElementById("sLock").checked, t = Math.max(0.03, sm.k * 0.01 / 2);
+  const lock = document.getElementById("sLock").checked, t = 0.03;   // 60 nm slab: thin outlines on the image
   if (plane3d) { plane3d.position.z = lock ? z - t - 0.002 : z; plane3d.visible = document.getElementById("sIn3d").checked; sTex.needsUpdate = true; }
   slicePlane.constant = lock ? z + t : z + 0.001; slabLo.constant = -(z - t);
   if (document.getElementById("sLock").checked) {          // keep the 3D camera facing the slice, moving with it

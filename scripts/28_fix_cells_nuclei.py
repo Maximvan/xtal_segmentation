@@ -61,6 +61,15 @@ for k, cc in contact.items():
         print(f"  other-tissue piece {k}: {float((comp == k).sum()) * V:.1f} um3 -> cell {best} (contact {cc[best]})", flush=True)
 add20 = lut[comp]; del comp, own                                # cell id for attached pieces (20 nm)
 L20[add20 > 0] = 10 + add20[add20 > 0]
+rem20 = np.zeros(L20.shape, bool)                                 # loose cell pieces (debris) -> other tissue
+for i in ids:
+    lab = cc3d.connected_components((L20 == 10 + i) | (L20 == 30 + i), connectivity=26)
+    cnt = np.bincount(lab.ravel()); cnt[0] = 0
+    loose = (lab > 0) & (lab != cnt.argmax())
+    if loose.any():
+        print(f"  cell {i}: {float(loose.sum()) * V:.2f} um3 not connected to the cell body -> other tissue", flush=True)
+        rem20 |= loose; L20[loose] = 3
+    del lab, loose
 
 # ---------------- nucleus-like texture (as 27)
 G = np.zeros(L20.shape, np.float16); S = np.zeros(L20.shape, np.float16)
@@ -78,10 +87,11 @@ def sample(m, k=300000):
 Xn, Xc = sample(L20 >= 30), sample((L20 >= 10) & (L20 < 30))
 mn, mc = Xn.mean(0), Xc.mean(0)
 W = np.linalg.solve(np.cov(np.vstack([Xn - mn, Xc - mc]).T), mn - mc); b = -W @ (mn + mc) / 2
+GLO = float(np.percentile(Xn[:, 0], 1))                         # darker than chromatin = granules / debris
 NL = np.zeros(L20.shape, bool)
 for z0 in range(0, sh[0], 128):
-    z1 = min(z0 + 128, sh[0])
-    NL[z0:z1] = (G[z0:z1].astype(np.float32) * W[0] + S[z0:z1].astype(np.float32) * W[1] + b) > 0
+    z1 = min(z0 + 128, sh[0]); g = G[z0:z1].astype(np.float32)
+    NL[z0:z1] = ((g * W[0] + S[z0:z1].astype(np.float32) * W[1] + b) > 0) & (g > GLO)
 del G, S
 cr = L20 == 2
 NL &= edt.edt(~cr, parallel=NT) > CR_GAP
@@ -105,6 +115,7 @@ for i in ids:
     keep[np.nonzero(cnt >= LOBE_UM3 / V)[0]] = True; keep[0] = False
     nn = keep[lab]
     nn = ndi.binary_closing(nn, iterations=1) & cmb
+    nn |= ndi.binary_closing(np.pad(nn, ((0, 0), (0, 0), (17, 17))), structure=np.ones((1, 1, 31), bool))[:, :, 17:-17] & cmb
     nn = ndi.binary_fill_holes(nn)
     for ax in range(3):                                     # light chromatin enclosed in any section
         nn = np.moveaxis(np.stack([ndi.binary_fill_holes(s) for s in np.moveaxis(nn, ax, 0)]), 0, ax)
@@ -122,6 +133,7 @@ for z0 in range(0, min(n10[0], 2 * sh[0]), 128):
     z1 = min(z0 + 128, n10[0], 2 * sh[0])
     a = up(L20, z0, z1)[:, :n10[1], :n10[2]]; ad = up(add20, z0, z1)[:, :n10[1], :n10[2]]
     blk = L[z0:z1, :a.shape[1], :a.shape[2]]
+    m = up(rem20, z0, z1)[:, :n10[1], :n10[2]] & (blk >= 10); blk[m] = 3
     m = (blk == 3) & (ad > 0); blk[m] = 10 + ad[m]
     m = (blk >= 10) & (blk < 30) & (a >= 30) & (a.astype(np.int16) - 20 == blk); blk[m] = a[m]
     del a, ad, m

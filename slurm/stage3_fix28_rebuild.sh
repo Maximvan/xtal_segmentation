@@ -12,8 +12,13 @@ declare -A ZQ=([largeXtal_cM]="8.44 8.84 9.64" [run0910]="" [run0110]="15.99 4.5
 H="--job-name=xtal-heavy --cpus-per-task=8 --parsable"
 P=""
 for r in largeXtal_cM run0910 run0110; do
-  f=$(sbatch --parsable --job-name=xtal-fix28-$r --mem=${MEM28[$r]} --cpus-per-task=8 --time=03:00:00 slurm/step.sbatch 28_fix_cells_nuclei.py $r ${ZQ[$r]})
-  f=$(sbatch --parsable --job-name=xtal-sac29-$r --mem=${MEM29[$r]} --cpus-per-task=8 --time=03:00:00 --dependency=afterok:$f slurm/step.sbatch 29_sac_envelope.py $r ${ZQ[$r]})
+  # SKIP28=1: lab10 already fixed by 28 (checked) -> start at 29
+  if [ -z "${SKIP28:-}" ]; then
+    f=$(sbatch --parsable --job-name=xtal-fix28-$r --mem=${MEM28[$r]} --cpus-per-task=8 --time=03:00:00 slurm/step.sbatch 28_fix_cells_nuclei.py $r ${ZQ[$r]})
+    f=$(sbatch --parsable --job-name=xtal-sac29-$r --mem=${MEM29[$r]} --cpus-per-task=8 --time=03:00:00 --dependency=afterok:$f slurm/step.sbatch 29_sac_envelope.py $r ${ZQ[$r]})
+  else
+    f=$(sbatch --parsable --job-name=xtal-sac29-$r --mem=${MEM29[$r]} --cpus-per-task=8 --time=03:00:00 slurm/step.sbatch 29_sac_envelope.py $r ${ZQ[$r]})
+  fi
   j=$(sbatch $H --mem=${MEM10[$r]} --dependency=afterok:$f,singleton --export=ALL,NOMAP=1 slurm/step.sbatch 10_mesh_sdf_surfacemap.py $r)
   sbatch --parsable --job-name=xtal-viewer-$r --mem=8G --cpus-per-task=2 --dependency=afterok:$j slurm/step.sbatch viewer_update.py $r >/dev/null
   s=$(sbatch $H --mem=${MEM26[$r]} --dependency=afterok:$j,singleton slurm/step.sbatch 26_slice_browser_export.py $r)

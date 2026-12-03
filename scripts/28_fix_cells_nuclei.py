@@ -88,17 +88,20 @@ Xn, Xc = sample(L20 >= 30), sample((L20 >= 10) & (L20 < 30))
 mn, mc = Xn.mean(0), Xc.mean(0)
 W = np.linalg.solve(np.cov(np.vstack([Xn - mn, Xc - mc]).T), mn - mc); b = -W @ (mn + mc) / 2
 GLO = float(np.percentile(Xn[:, 0], 1))                         # darker than chromatin = granules / debris
+# strict: more chromatin-like than 97 % of the labelled cytoplasm (classifier error ~10-16 % at 0)
+TH = max(0.0, float(np.percentile(Xc @ W + b, 97)))
+print(f"nucleus-like threshold {TH:.2f}; labelled nucleus above it: {float(((Xn @ W + b) > TH).mean()):.2f}", flush=True)
 NL = np.zeros(L20.shape, bool)
 for z0 in range(0, sh[0], 128):
     z1 = min(z0 + 128, sh[0]); g = G[z0:z1].astype(np.float32)
-    NL[z0:z1] = ((g * W[0] + S[z0:z1].astype(np.float32) * W[1] + b) > 0) & (g > GLO)
+    NL[z0:z1] = ((g * W[0] + S[z0:z1].astype(np.float32) * W[1] + b) > TH) & (g > GLO)
 del G, S
 cr = L20 == 2
 NL &= edt.edt(~cr, parallel=NT) > CR_GAP
 del cr
 vac = load(D / "vac10")[::2, ::2, ::2][:sh[0], :sh[1], :sh[2]]
 NL &= ~vac; del vac
-NL = ndi.binary_opening(NL, iterations=1)
+NL = ndi.binary_opening(NL, iterations=2)                         # no thin strands (< ~100 nm)
 
 # ---------------- per cell: grow nucleus, fill holes
 st = {}
@@ -108,12 +111,17 @@ for i in ids:
     bb = np.s_[zz.min():zz.max() + 1, yy.min():yy.max() + 1, xx.min():xx.max() + 1]
     cmb, nb = cm[bb], L20[bb] == 30 + i
     cand = (NL[bb] & cmb) | nb
-    lab = cc3d.connected_components(cand, connectivity=26)
+    lab = cc3d.connected_components(cand, connectivity=6)
     cnt = np.bincount(lab.ravel())
     hasn = np.unique(lab[nb]); hasn = hasn[hasn > 0]
     keep = np.zeros(len(cnt), bool); keep[hasn] = True
     keep[np.nonzero(cnt >= LOBE_UM3 / V)[0]] = True; keep[0] = False
     nn = keep[lab]
+    # additions: no specks < 0.05 um3 (lobes >= LOBE_UM3 are kept anyway)
+    ad = nn & ~nb
+    if ad.any():
+        la = cc3d.connected_components(ad, connectivity=6); ca = np.bincount(la.ravel()); ca[0] = 0
+        nn = nb | (ad & (ca >= 0.05 / V)[la])
     nn = ndi.binary_closing(nn, iterations=1) & cmb
     # streak slits (vertical in the image): bridge sideways, but keep only bridges that are tall and narrow like a
     # streak (>= 500 nm high, >= 2x higher than wide) - not short rectangular bridges to nearby specks
@@ -128,7 +136,7 @@ for i in ids:
     nn = ndi.binary_fill_holes(nn)
     # light chromatin enclosed in the XY section (image plane). XZ / YZ fills are NOT used: gaps between lobes that
     # curve in z look enclosed there and became rectangular strips in XY
-    nn = np.stack([ndi.binary_fill_holes(s_) for s_ in nn])
+    nn = np.stack([ndi.binary_fill_holes(ndi.binary_closing(s_, iterations=2)) | s_ for s_ in nn])
     nn &= cmb
     sub = L20[bb]; sub[cmb] = np.where(nn[cmb], 30 + i, 10 + i)
     st[i] = bb

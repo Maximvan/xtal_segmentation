@@ -4,8 +4,9 @@ The user (2026-12-03): "it misses a lot of the sac and the membrane around the s
 continuous envelope (light sac band + darker membrane layer, 50-150 nm) surrounds the crystal but only patches were
 segmented. Rule, per voxel outside the crystal, non-resin (10 nm grey smoothed 10 nm < resin level of the slice - 20):
   * not in a cell / nucleus (lab10): sac if within 300 nm of the crystal
-  * inside a cell (lab10 10+i): sac if within 80 nm of the crystal (continuous shell; the cell cytoplasm beyond it
-    stays cell - the existing sac from the classifier is kept where it is thicker)
+  * inside a cell (lab10 10+i): sac only where the IMAGE looks like sac - a linear classifier on smoothed grey +
+    local std, trained on this sample's existing sac voxels vs the cell cytoplasm 300-1000 nm from the crystal
+    (held-out accuracy printed) - within 300 nm of the crystal
   * nucleus voxels never become sac
 and the piece must be connected (26) to the crystal surface. Existing sac is kept (only additions).
 native_occ10.npz: sac updated, original kept as sac_orig (rerun starts from sac_orig).
@@ -18,7 +19,7 @@ from scipy import ndimage as ndi
 from PIL import Image, ImageDraw
 from xtal_lib import RUNS, ROOT, load, proc_dir, NT
 
-R_FREE, R_CELL = 30, 8          # 10 nm voxels
+R_FREE = 30                     # 10 nm voxels (300 nm)
 run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:]]
 D = proc_dir(run); Q = ROOT / f"03_Output/{run}/qc"; Q.mkdir(parents=True, exist_ok=True)
 n = dict(np.load(D / "native_occ10.npz"))
@@ -28,27 +29,55 @@ L = load(D / "lab10")
 raw = tifffile.memmap(RUNS[run]["bin2"])
 sac = sac0.copy()
 nz = occ.shape[0]; added = 0; HALO = 32
-for z0 in range(0, nz, 64):
-    z1 = min(z0 + 64, nz); a0, a1 = max(z0 - HALO, 0), min(z1 + HALO, nz)
+
+
+def slab(a0, a1):
+    """crystal, smoothed grey, local std, tissue mask, labels, distance to crystal for slices a0..a1"""
     cr = occ[a0:a1].astype(np.float32) > 0.5
-    if not cr[z0 - a0:z1 - a0].any():
-        continue
     g = np.asarray(raw[lo[0] + b[0][0] + a0:lo[0] + b[0][0] + a1, lo[1] + b[1][0]:lo[1] + b[1][1],
                        lo[2] + b[2][0]:lo[2] + b[2][1]], np.float32)[:, :cr.shape[1], :cr.shape[2]]
-    res = np.array([np.argmax(np.bincount(s[::3, ::3].astype(np.uint8).ravel(), minlength=256)[150:]) + 150 for s in g])
-    g = ndi.gaussian_filter(g, (0, 1, 1))
-    tissue = g < (res[:, None, None] - 20)
+    res = np.array([np.argmax(np.bincount(s_[::3, ::3].astype(np.uint8).ravel(), minlength=256)[150:]) + 150 for s_ in g])
+    g = ndi.gaussian_filter(g, (0, 1, 1)); m = ndi.gaussian_filter(g, (0, 2, 2))
+    sd = np.sqrt(np.maximum(ndi.gaussian_filter(g * g, (0, 2, 2)) - m * m, 0))
     lab = L[b[0][0] + a0:b[0][0] + a1, b[1][0]:b[1][1], b[2][0]:b[2][1]][:, :cr.shape[1], :cr.shape[2]]
-    d = edt.edt(~cr, parallel=NT)
+    return cr, g, sd, g < (res[:, None, None] - 20), lab, edt.edt(~cr, parallel=NT)
+
+
+# training: existing sac (>= 20 nm from the crystal edge) vs cytoplasm 300-1000 nm from the crystal
+rng = np.random.default_rng(0); Xs, Xc = [], []
+for z0 in range(0, nz, 256):
+    z1 = min(z0 + 64, nz); cr, g, sd, tis, lab, d = slab(z0, z1)
+    if not cr.any():
+        continue
+    ms = (sac0[z0:z1].astype(np.float32) > 0.5) & (d >= 2) & ~cr
+    mc = (lab >= 10) & (lab < 30) & (d > R_FREE) & (d <= 100) & tis
+    for m_, X in ((ms, Xs), (mc, Xc)):
+        idx = np.flatnonzero(m_)
+        if idx.size:
+            idx = rng.choice(idx, min(40000, idx.size), replace=False)
+            X.append(np.stack([g.ravel()[idx], sd.ravel()[idx]], 1))
+Xs, Xc = np.vstack(Xs).astype(np.float64), np.vstack(Xc).astype(np.float64)
+hs, hc = len(Xs) // 2, len(Xc) // 2
+ms_, mc_ = Xs[:hs].mean(0), Xc[:hc].mean(0)
+W = np.linalg.solve(np.cov(np.vstack([Xs[:hs] - ms_, Xc[:hc] - mc_]).T), ms_ - mc_); bb = -W @ (ms_ + mc_) / 2
+acc_s = float(((Xs[hs:] @ W + bb) > 0).mean()); acc_c = float(((Xc[hc:] @ W + bb) <= 0).mean())
+print(f"sac-vs-cytoplasm classifier held-out: sac {acc_s:.3f} cytoplasm {acc_c:.3f} "
+      f"(sac grey {ms_[0]:.0f} std {ms_[1]:.1f}; cytoplasm grey {mc_[0]:.0f} std {mc_[1]:.1f})", flush=True)
+for z0 in range(0, nz, 64):
+    z1 = min(z0 + 64, nz); a0, a1 = max(z0 - HALO, 0), min(z1 + HALO, nz)
+    if not (occ[z0:z1].max() > 0.5 if z1 > z0 else False):
+        continue
+    cr, g, sd, tissue, lab, d = slab(a0, a1)
     incell = (lab >= 10) & (lab < 30); nuc = lab >= 30
-    cand = tissue & ~cr & ~nuc & np.where(incell, d <= R_CELL, d <= R_FREE)
+    saclike = (g * W[0] + sd * W[1] + bb) > 0
+    cand = tissue & ~cr & ~nuc & (d <= R_FREE) & (~incell | saclike)
     cand |= sac0[a0:a1].astype(np.float32) > 0.5
     comp = cc3d.connected_components(cand | cr, connectivity=26)
     keep = np.unique(comp[cr]); keep = keep[keep > 0]
     new = np.isin(comp, keep) & cand & ~cr
     blk = sac[z0:z1]; nb = new[z0 - a0:z1 - a0] & (blk.astype(np.float32) <= 0.5)
     blk[nb] = 1.0; added += int(nb.sum())
-    del g, tissue, lab, d, cand, comp, new, cr
+    del g, sd, tissue, lab, d, cand, comp, new, cr, saclike
 n["sac_orig"] = sac0; n["sac"] = sac
 np.savez_compressed(D / "native_occ10.npz", **n)
 v0 = sum(float((sac0[z:z + 64].astype(np.float32) > 0.5).sum()) for z in range(0, nz, 64)) * 1e-6

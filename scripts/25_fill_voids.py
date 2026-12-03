@@ -13,8 +13,10 @@ from cupyx.scipy import ndimage as cndi
 from xtal_lib import RUNS, ROOT, load, proc_dir
 from PIL import Image
 from scipy import ndimage as ndi
+from skimage.morphology import convex_hull_image
 
 R = 15                                                      # closing radius, 10 nm px
+HULL_MAX = 1.15                                             # convex-hull fill allowed if it adds <= 15 %
 L = 61                                                      # streak bridge length along x, 10 nm px (610 nm)
 DISK = cp.asarray((np.hypot(*np.mgrid[-R:R + 1, -R:R + 1]) <= R)[None])
 for run in sys.argv[1:]:
@@ -26,7 +28,7 @@ for run in sys.argv[1:]:
     b = n["bbox10"]; lo = json.load(open(D / "crop10.json"))["lo10"]
     raw = tifffile.memmap(RUNS[run]["bin2"])
     occ = occ0.copy()
-    added = 0; best = (0, 0)
+    added = 0; best = (0, 0); hull_skip = [0]
     for z0 in range(0, occ.shape[0], 48):
         z1 = min(z0 + 48, occ.shape[0])
         m = cp.asarray(occ0[z0:z1].astype(np.float32) > 0.5)
@@ -45,7 +47,20 @@ for run in sys.argv[1:]:
         m2 = m2 | cndi.binary_closing(cp.pad(m2, ((0, 0), (0, 0), (L + 1, L + 1))),
                                       structure=cp.ones((1, 1, L), bool))[:, :, L + 1:-L - 1]
         m2 = cp.stack([cndi.binary_fill_holes(s) for s in m2])
-        new = cp.asnumpy(m2 & ~m)
+        # notches where a streak leaves the crystal: each crystal section is convex (hexagon / round), so fill every
+        # crystal piece to its convex hull - only if that adds <= HULL_MAX (otherwise the piece is not a clean section)
+        m2 = cp.asnumpy(m2)
+        for s2 in m2:
+            lab, nl = ndi.label(s2)
+            for k, sl in enumerate(ndi.find_objects(lab), 1):
+                comp = lab[sl] == k
+                na = int(comp.sum())
+                if na < 500:
+                    continue
+                h = convex_hull_image(comp)
+                if h.sum() <= HULL_MAX * na: s2[sl] |= h
+                else: hull_skip[0] += 1
+        new = m2 & ~cp.asnumpy(m)
         added += int(new.sum())
         ps = new.sum((1, 2))
         if ps.max() > best[0]: best = (int(ps.max()), z0 + int(ps.argmax()))
@@ -55,7 +70,8 @@ for run in sys.argv[1:]:
     E = json.load(open(D / "native_edges.json"))
     E["crystal_um3_native"] = sum(float(occ[z:z + 64].astype(np.float32).sum()) for z in range(0, occ.shape[0], 64)) * 1e-6; E["artefact_voids_filled_um3"] = added * 1e-6
     json.dump(E, open(D / "native_edges.json", "w"), indent=1)
-    print(run, "voids filled %.2f um3 -> crystal %.1f um3" % (added * 1e-6, E["crystal_um3_native"]), flush=True)
+    print(run, "voids filled %.2f um3 -> crystal %.1f um3 (convex hull skipped for %d pieces)"
+          % (added * 1e-6, E["crystal_um3_native"], hull_skip[0]), flush=True)
     # QC: section through the crystal centre (every 10 nm slice), outline before (orange) / after (blue)
     zc = occ.shape[0] // 2; yy = np.nonzero((occ[zc] > 0.5).any(1))[0]
     y = int(yy.mean()) if yy.size else occ.shape[1] // 2

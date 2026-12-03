@@ -23,7 +23,7 @@ from xtal_lib import ROOT, load, save, proc_dir, NT
 MIN_CONTACT = 500          # 20 nm voxel faces
 LOBE_UM3 = 1.5             # separate nucleus-like piece inside the cell counted as a lobe
 CR_GAP = 8                 # 20 nm voxels (160 nm) kept free of new nucleus around the crystal (sac band)
-run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:]]
+run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:] if not z.startswith("th=")]
 D = proc_dir(run); Q = ROOT / f"03_Output/{run}/qc"; Q.mkdir(parents=True, exist_ok=True)
 V = 0.02 ** 3
 c = json.load(open(D / "crop10.json")); lo, hi = c["lo20"], c["hi20"]
@@ -87,12 +87,14 @@ def sample(m, k=300000):
 Xn, Xc = sample(L20 >= 30), sample((L20 >= 10) & (L20 < 30))
 mn, mc = Xn.mean(0), Xc.mean(0)
 W = np.linalg.solve(np.cov(np.vstack([Xn - mn, Xc - mc]).T), mn - mc); b = -W @ (mn + mc) / 2
-GLO = float(np.percentile(Xn[:, 0], 1))                         # darker than chromatin = granules / debris
+# much darker than chromatin = granules / debris. -15 grey: run0110 cell 1 chromatin is darker (median ~147) than the
+# other nuclei (~160) the percentile comes from; granules ~117, debris ~97 (scripts/diag/nuc_grey_0110.py)
+GLO = float(np.percentile(Xn[:, 0], 1)) - 15
 # strict: more chromatin-like than 97 % of the labelled cytoplasm (classifier error ~10-16 % at 0) ...
 # ... but the "cytoplasm" labels contain the missed nucleus (run0110 cell 1), so also cap it where 70 % of the
 # labelled nucleus passes
-TH = max(0.0, min(float(np.percentile(Xc @ W + b, 97)), float(np.percentile(Xn @ W + b, 30))))
-print(f"nucleus-like threshold {TH:.2f}; labelled nucleus above it: {float(((Xn @ W + b) > TH).mean()):.2f}", flush=True)
+TH = float(next((x[3:] for x in sys.argv[2:] if x.startswith("th=")), 0.0))   # 0 = equal-prior decision boundary
+print(f"dark cut-off {GLO:.0f}; nucleus-like threshold {TH:.2f}; labelled nucleus above it: {float(((Xn @ W + b) > TH).mean()):.2f}", flush=True)
 NL = np.zeros(L20.shape, bool)
 for z0 in range(0, sh[0], 128):
     z1 = min(z0 + 128, sh[0]); g = G[z0:z1].astype(np.float32)

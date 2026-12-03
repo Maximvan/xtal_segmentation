@@ -115,7 +115,16 @@ for i in ids:
     keep[np.nonzero(cnt >= LOBE_UM3 / V)[0]] = True; keep[0] = False
     nn = keep[lab]
     nn = ndi.binary_closing(nn, iterations=1) & cmb
-    nn |= ndi.binary_closing(np.pad(nn, ((0, 0), (0, 0), (17, 17))), structure=np.ones((1, 1, 31), bool))[:, :, 17:-17] & cmb
+    # streak slits (vertical in the image): bridge sideways, but keep only bridges that are tall and narrow like a
+    # streak (>= 500 nm high, >= 2x higher than wide) - not short rectangular bridges to nearby specks
+    br = ndi.binary_closing(np.pad(nn, ((0, 0), (0, 0), (17, 17))), structure=np.ones((1, 1, 31), bool))[:, :, 17:-17] & cmb & ~nn
+    for z in np.nonzero(br.any((1, 2)))[0]:
+        lb, k = ndi.label(br[z])
+        for j, sl in enumerate(ndi.find_objects(lb), 1):
+            hgt, wid = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            if hgt >= 25 and hgt >= 2 * wid:
+                nn[z][sl] |= lb[sl] == j
+    del br
     nn = ndi.binary_fill_holes(nn)
     for ax in range(3):                                     # light chromatin enclosed in any section
         nn = np.moveaxis(np.stack([ndi.binary_fill_holes(s) for s in np.moveaxis(nn, ax, 0)]), 0, ax)

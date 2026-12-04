@@ -14,7 +14,7 @@ from scipy import ndimage as ndi
 from PIL import Image, ImageDraw, ImageFont
 from xtal_lib import RUNS, ROOT, load, proc_dir
 
-GROW = 25
+import os; GROW = int(os.environ.get("GROW", 25))   # px; tip of run0910 needs more (z 1.18 short by ~400 nm)
 run, APPLY = sys.argv[1], int(sys.argv[2]); zextra = [float(z) for z in sys.argv[3:]]
 D = proc_dir(run)
 src = D / ("native_occ10_before36.npz" if (D / "native_occ10_before36.npz").exists() else "native_occ10.npz")

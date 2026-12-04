@@ -7,7 +7,7 @@ Colours (red-green colour-blind safe, Okabe-Ito): crystal sky blue, sac orange, 
 Outputs in 03_Output/publication/:
   panel_<run>_<stage>.png      single panels (stage: 1_crystal, 2_sac, 3_cells), 300 dpi-ready
   figure_crystal_sac_cells.png/.pdf   3 x 3 figure (rows: samples, columns: stages) with scale bars
-  turn_<run>.mp4               movie, 3 stages stacked, one full turn around the crystal axis (8 s, 30 fps)
+  turn_<run>.mp4               movie, 3 stages stacked, one full turn around the crystal axis + tilt (12 s, 30 fps)
 usage: VTK_DEFAULT_EGL_DEVICE_INDEX=<rtx> python 24_render_publication.py [still|movie|all]
 """
 import sys, os
@@ -64,9 +64,9 @@ def view(a1, a2, a3, ang, elev=20):
     return d, up
 
 
-def extent(M, c, a1, a2, a3, ang):
+def extent(M, c, a1, a2, a3, ang, elev=20):
     """half width / height on screen of everything (cells included) for this view"""
-    d, up = view(a1, a2, a3, ang)
+    d, up = view(a1, a2, a3, ang, elev)
     right = np.cross(up, d)
     P = np.vstack([np.asarray(M["crystal"].points)] + [np.asarray(m.points)[::5] for m in M["cells"]]) - c
     return np.abs(P @ right).max(), np.abs(P @ up).max(), (P @ right).mean(), (P @ up).mean()
@@ -82,8 +82,8 @@ def add_stage(p, M, k):
             p.add_mesh(m, color=COL["cell"], opacity=0.22, smooth_shading=True, specular=0.1, ambient=0.3)
 
 
-def setup(p, c, a1, a2, a3, ang, half_h, shift=(0, 0)):
-    d, up = view(a1, a2, a3, ang)
+def setup(p, c, a1, a2, a3, ang, half_h, shift=(0, 0), elev=20):
+    d, up = view(a1, a2, a3, ang, elev)
     right = np.cross(up, d)
     f = c + shift[0] * right + shift[1] * up
     p.camera.position = tuple(f + d * 200); p.camera.focal_point = tuple(f); p.camera.up = tuple(up)
@@ -153,12 +153,12 @@ if MODE in ("still", "all"):
     print("figure", canvas.size, flush=True)
 
 if MODE in ("movie", "all"):
-    FW, FH, NF, FPS = 1920, 1080, 240, 30
+    FW, FH, NF, FPS, TILT = 1920, 1080, 360, 30, 35     # 12 s per turn
     fR = ImageFont.truetype(FONT, 34); fB = ImageFont.truetype(FONTB, 38)
     for run, lab in RUNS:
         M = load(run); c, a1, a2, a3 = frame_of(M)
         # framing that fits every angle: max extent over the turn
-        ex = [extent(M, c, a1, a2, a3, a) for a in range(0, 360, 15)]
+        ex = [extent(M, c, a1, a2, a3, a, e) for a in range(0, 360, 15) for e in (-TILT + 20, 20, TILT + 20)]
         hw = max(e[0] for e in ex); hh = max(max(abs(e[1]), 0) for e in ex)
         rowh = (FH - 60) // 3
         um_px = max(2 * hw * 1.05 / FW, 2 * hh * 1.05 / rowh)
@@ -168,9 +168,11 @@ if MODE in ("movie", "all"):
         w = iio.get_writer(O / f"turn_{run}.mp4", fps=FPS, codec="libx264", quality=None,
                            pixelformat="yuv420p", ffmpeg_params=["-crf", "18", "-preset", "slow"])
         for i in range(NF):
-            a = ANG0 + 360.0 * i / NF
+            a = ANG0 + 360.0 * i / NF                      # one full turn around the crystal's long axis
+            el = 20 + TILT * np.sin(2 * np.pi * i / NF)      # + a gentle tilt so the ends come into view
             for k in range(3):
-                p.subplot(k, 0); setup(p, c, a1, a2, a3, a, rowh * um_px / 2)
+                p.subplot(k, 0); setup(p, c, a1, a2, a3, a, rowh * um_px / 2, elev=el)
+            p.render()                                       # without this every frame repeated the first one
             img = p.screenshot(return_img=True)
             fr = np.full((FH, FW, 3), 255, np.uint8); fr[60:60 + img.shape[0], :img.shape[1]] = img
             im = Image.fromarray(fr); dr = ImageDraw.Draw(im)

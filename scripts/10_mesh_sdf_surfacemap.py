@@ -118,7 +118,7 @@ def regularise(oc, osac):
     n = oc.shape
     c = slab_gauss(lambda a, b: oc[a:b].astype(np.float32), n, (1.5, 0.6, 0.6))
     m = c > 0.5
-    up, k = coarse_keep(m, 0.01, 1)
+    up, k = coarse_keep(m, 0.10, 1)       # crystal pieces < 10 % of the main crystal dropped (run0910 edge fragments)
     for z0 in range(0, n[0], SLAB):
         z1 = min(z0 + SLAB, n[0]); cz = c[z0:z1]; mz = m[z0:z1]
         mz &= up(z0, z1)

@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from xtal_lib import RUNS, ROOT, load, proc_dir
 
-run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:]]
+run = sys.argv[1]; ENDS = 'ends' in sys.argv; zextra = [float(z) for z in sys.argv[2:] if z != 'ends']
 D = proc_dir(run); n = np.load(D / "native_occ10.npz"); b = n["bbox10"]; lo = json.load(open(D / "crop10.json"))["lo10"]
 E = np.load(D / "envelope31.npz"); add_sac, add_mem = E["sac"], E["mem"]
 occ, sac0 = n["crystal"], n["sac"]; L = load(D / "lab10"); raw = tifffile.memmap(RUNS[run]["bin2"])
@@ -19,6 +19,8 @@ FB = ImageFont.truetype("/usr/share/fonts/liberation-sans/LiberationSans-Bold.tt
 BLUE, ORANGE, PINK, YEL, WHITE = (86, 180, 233), (230, 159, 0), (204, 121, 167), (240, 228, 66), (255, 255, 255)
 zz = np.nonzero([occ[z].max() > 0.5 for z in range(0, nz)])[0]
 zs = [int(round(z / 0.01)) - b[0][0] for z in zextra] + list(np.linspace(zz.min(), zz.max(), 6).astype(int)[1:-1])
+if ENDS:   # slices close to both ends of the crystal (caps), instead of the evenly spaced ones
+    zs = [int(round(z / 0.01)) - b[0][0] for z in zextra] + [zz.min() + k for k in (3, 10, 25, 50)] + [zz.max() - k for k in (50, 25, 10, 3)]
 tiles = []
 for z in zs:
     if not 0 <= z < nz:
@@ -58,4 +60,4 @@ for col, txt, fill in ((BLUE, "crystal", False), (ORANGE, "sac (current)", False
 M = Image.new("RGB", (W, 64 + sum(t.height + 6 for t in tiles)), (20, 20, 20)); M.paste(leg, (0, 0)); y = 64
 for t in tiles:
     M.paste(t, (0, y)); y += t.height + 6
-M.save(ROOT / f"03_Output/{run}/qc/envelope31_review.png"); print("saved", M.size)
+M.save(ROOT / f"03_Output/{run}/qc/envelope31_review{'_ends' if ENDS else ''}.png"); print("saved", M.size)

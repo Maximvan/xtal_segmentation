@@ -11,8 +11,9 @@ Rule, per slice, per crystal edge pixel, walking outward along the smoothed norm
   * accept only if before the stop there is a BAND (max >= c_med + 0.3 (r_med - c_med)) followed by a DIP
     (local minimum >= DIP below the band maximum and below what follows it)
   * band (edge .. start of the dip) -> sac; dip (falling flank .. rising flank) -> membrane -> nearest cell (else sac)
-Rasterised along the normals, gaps closed (closing r 2 px + holes between crystal and new layer), z-consistency
-(majority over 5 slices). Existing labels are never overwritten. Nothing is applied here: the result goes to
+Decided per stretch of crystal edge (~300 nm): if >= 35 % of its open lines show band + dip, every pixel whose nearest
+edge point lies in that stretch gets band / membrane at the stretch's measured thickness (continuous layer, no comb);
+z-consistency (majority over 5 slices). Existing labels are never overwritten. Nothing is applied here: the result goes to
 02_Processed/<run>/envelope31.npz + QC 03_Output/<run>/qc/envelope31_montage.png for review.
 usage: python 31_envelope_profiles.py <run> [z_um ...]
 """
@@ -23,6 +24,7 @@ from PIL import Image, ImageDraw
 from xtal_lib import RUNS, ROOT, load, proc_dir
 
 R_MAX, RUN_RES, DIP = 30, 6, 12            # 10 nm steps / grey levels
+STRETCH, FRAC = 31, 0.35                  # px (~300 nm) of crystal edge per decision; share of its open lines with band + dip
 run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:]]
 D = proc_dir(run); Q = ROOT / f"03_Output/{run}/qc"
 n = np.load(D / "native_occ10.npz"); b = n["bbox10"]; lo = json.load(open(D / "crop10.json"))["lo10"]
@@ -80,11 +82,7 @@ for z in range(nz):
     covered = stopcell < stopres          # a cell label before the resin (lines hitting nothing are not covered)
     stats["covered"] += int(covered.sum())
     cand = np.nonzero(~covered & (stopres >= 3) & (stopres < R_MAX))[0]
-    if cand.size:
-        ids = np.unique(l[l >= 10][(l[l >= 10] < 30)]) if (l >= 10).any() else []
-        if len(ids):
-            cl = np.where((l >= 10) & (l < 30), l, 0); cl[(l >= 30)] = l[l >= 30] - 20
-            di, (ny_, nx_) = ndi.distance_transform_edt(cl == 0, return_indices=True)
+    acc = np.zeros(len(ey), bool); K0 = np.zeros(len(ey), np.float32); K1 = np.zeros(len(ey), np.float32)
     for e in cand:
         r = stopres[e]
         f = int(np.argmax(~incr[e]))                 # first step outside the crystal (rounding near the edge)
@@ -100,7 +98,6 @@ for z in range(nz):
         after = max(p[km:].max(), prof[e, min(r, R_MAX - 1)] if r < R_MAX else T_RES)
         if km == kb or bmax - pmin < DIP or after - pmin < DIP:
             continue
-        # membrane = where the profile is below half-way between band max and dip min / dip min and what follows
         half1 = (bmax + pmin) / 2; half2 = (pmin + max(after, T_RES)) / 2
         k0 = km
         while k0 > kb and p[k0 - 1] < half1:
@@ -108,22 +105,37 @@ for z in range(nz):
         k1 = km
         while k1 + 1 < R_MAX and prof[e, k1 + 1] < half2 and k1 + 1 < r + 3:
             k1 += 1
-        stats["accepted"] += 1
-        yy, xx = iy[e, :k0], ix[e, :k0]; add_sac[z, yy, xx] = True
-        my, mx = iy[e, k0:k1 + 1], ix[e, k0:k1 + 1]
-        cid = 255
-        if len(ids):
-            dd = di[my[0], mx[0]]
-            if dd < 300:                                  # nearest cell within 3 um in this slice
-                cid = int(cl[ny_[my[0], mx[0]], nx_[my[0], mx[0]]])
-        add_mem[z, my, mx] = cid
-    # gaps between neighbouring normals; never on crystal / existing labels
-    free = ~cr & ~s0 & (l < 10)
-    a = ndi.binary_closing(add_sac[z] | (add_mem[z] > 0), np.ones((5, 5), bool)) | add_sac[z] | (add_mem[z] > 0)
-    a = ndi.binary_fill_holes(a | cr) & ~cr
-    newpix = a & ~add_sac[z] & (add_mem[z] == 0) & free
-    add_sac[z] |= newpix & (ndi.distance_transform_edt(~cr) <= 12)   # gap pixels next to the crystal: sac band
-    add_sac[z] &= free; add_mem[z][~free] = 0
+        acc[e] = True; K0[e] = S[k0] - 1; K1[e] = S[k1]          # distances (px) from the crystal edge
+    stats["accepted"] += int(acc.sum())
+    # decide per STRETCH of edge (~300 nm): accepted if >= FRAC of its open (uncovered) lines show band + dip;
+    # band / membrane thickness = local mean of the accepted lines
+    if acc.any():
+        isc = np.zeros(len(ey), bool); isc[cand] = True
+        def box(v):
+            im = np.zeros((ny, nx), np.float32); im[ey, ex] = v
+            return ndi.uniform_filter(im, STRETCH)[ey, ex]
+        nc, na = box(isc), box(acc)
+        ok = isc & (na >= FRAC * np.maximum(nc, 1e-6)) & (nc * STRETCH ** 2 >= 5)
+        k0l = box(acc * K0) / np.maximum(na, 1e-6); k1l = box(acc * K1) / np.maximum(na, 1e-6)
+        stl = stopres.astype(np.float32)
+        # every pixel near the crystal takes the decision of its nearest crystal-edge point
+        d, (jy, jx) = ndi.distance_transform_edt(~cr, return_indices=True)
+        EI = np.full((ny, nx), -1, np.int64); EI[ey, ex] = np.arange(len(ey))
+        near = (d > 0) & (d <= R_MAX)
+        pe = np.where(near, EI[jy, jx], -1); v = pe >= 0
+        pe_ = np.where(v, pe, 0)
+        okp = v & ok[pe_] & (d <= stl[pe_] + 2)
+        band = okp & (d <= k0l[pe_]); mem = okp & (d > k0l[pe_]) & (d <= k1l[pe_])
+        free = ~cr & ~s0 & (l < 10)
+        band &= free; mem &= free
+        add_sac[z] = band
+        if mem.any():
+            cid = np.full((ny, nx), 255, np.uint8)
+            if ((l >= 10)).any():
+                cl = np.where((l >= 10) & (l < 30), l, 0); cl[l >= 30] = l[l >= 30] - 20
+                di, (cy_, cx_) = ndi.distance_transform_edt(cl == 0, return_indices=True)
+                nearc = cl[cy_, cx_].astype(np.uint8); cid = np.where(di < 300, nearc, 255).astype(np.uint8)
+            add_mem[z][mem] = cid[mem]
     if z % 200 == 0:
         print(f"  z {z}/{nz}: edge points {stats['edge']}, covered by a cell {stats['covered']}, accepted {stats['accepted']}", flush=True)
 # z-consistency: keep a voxel if present in >= 3 of 5 slices around it

@@ -54,7 +54,7 @@ for z in range(0, nz, max(1, nz // 40)):
         if v.size:
             X.append(rng.choice(v, min(20000, v.size), replace=False))
 c_med, r_med = float(np.median(np.concatenate(Gc))), float(np.median(np.concatenate(Gr)))
-T_RES = r_med - 0.15 * (r_med - c_med); T_BAND = c_med + 0.2 * (r_med - c_med)
+T_RES = r_med - 0.15 * (r_med - c_med); T_BAND = c_med + 0.2 * (r_med - c_med); T_SACMAX = c_med + 0.5 * (r_med - c_med)
 print(f"{run}: crystal {c_med:.0f}, resin {r_med:.0f} -> resin from {T_RES:.0f}, band >= {T_BAND:.0f}, dip >= {DIP}", flush=True)
 
 S = np.arange(1, R_MAX + 1)
@@ -94,9 +94,13 @@ def envelope(G, OC, S0, LB, tag, reach):
         bound = (prof > 235) | (prof < 40)
         stopres = np.where((rr | bound).any(1), np.argmax(rr | bound, 1), R_MAX)
         stopcell = np.where(cellhit.any(1), np.argmax(cellhit, 1), R_MAX)
-        if R_MAX > 30:      # crystal end: the thick sac cap lies between crystal and cell -> the layer may end at the cell
-            covered = stopcell < 3
-            stopres = np.minimum(stopres, stopcell)
+        TIP = R_MAX > 30
+        if TIP:   # crystal end (cM z 10.0, profiles_z10.00.png): the sac cap (grey ~120-135, then the membrane dip, then
+                  # resin) is LABELLED AS CELL there; cell labels do not stop the line, only a nucleus does; the band
+                  # must be sac-grey (not brighter cytoplasm) -> the band becomes sac, the membrane stays with the cell
+            nuchit = lab >= 30
+            stopnuc = np.where(nuchit.any(1), np.argmax(nuchit, 1), R_MAX)
+            covered = stopnuc < stopres
         else:
             covered = stopcell < stopres      # a cell label before the resin (lines hitting nothing are not covered)
         stats["covered"] += int(covered.sum())
@@ -114,6 +118,8 @@ def envelope(G, OC, S0, LB, tag, reach):
                 continue
             k_in = f + int(above[0])                      # layer starts: first step clearly lighter than the crystal
             if r - k_in < MIN_LAYER:                      # thinner than a blurred edge -> nothing
+                continue
+            if TIP and np.median(p[k_in:r]) > T_SACMAX:   # brighter than sac: cytoplasm, not a sac cap
                 continue
             km = k_in + int(np.argmin(p[k_in:r])); kb = k_in + int(np.argmax(p[k_in:km + 1]))   # dip first, band max before it
             k0 = r                                         # membrane start (default: none)
@@ -146,7 +152,7 @@ def envelope(G, OC, S0, LB, tag, reach):
             pe_ = np.where(v, pe, 0)
             okp = v & ok[pe_] & (d <= stl[pe_])          # never past the start of the resin
             band = okp & (d <= k0l[pe_]); mem = okp & (d > k0l[pe_]) & (d <= k1l[pe_])
-            free = ~cr & ~s0 & (l < 10)
+            free = ~cr & ~s0 & ((l < 30) if TIP else (l < 10))   # TIP: the sac cap may be taken back from the cell
             band &= free; mem &= free
             add_sac[z] = band
             if mem.any():

@@ -20,6 +20,8 @@ sac = n["sac"]; cr = n["crystal"]
 put = (add_sac | (mem == 255)) & ~(cr > 0.5)
 sac[put] = 1
 Lv = L[b[0][0]:b[0][0] + nz, b[1][0]:b[1][0] + ny, b[2][0]:b[2][0] + nx]     # view into L
+sh = Lv.shape; pv = put[:sh[0], :sh[1], :sh[2]]
+Lv[pv & (Lv >= 10) & (Lv < 30)] = 1          # sac cap taken back from the cell (31 TIP) -> no longer cell
 cm = (mem >= 10) & (mem < 30)
 Lv[cm[:Lv.shape[0], :Lv.shape[1], :Lv.shape[2]]] = mem[:Lv.shape[0], :Lv.shape[1], :Lv.shape[2]][cm[:Lv.shape[0], :Lv.shape[1], :Lv.shape[2]]]
 n["sac"] = sac

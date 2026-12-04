@@ -26,6 +26,8 @@ from PIL import Image, ImageDraw
 from xtal_lib import RUNS, ROOT, load, proc_dir
 
 R_MAX, RUN_RES, DIP = 30, 6, 12            # 10 nm steps / grey levels
+R_TIP, TIP_FRAC = 100, 0.5                 # user 2026-12-04 (cM end, z 10.0: sac cap 0.5-1 um thick): reach 1 um in slices
+                                           # where the crystal is < 50 % of its largest cross-section (the ends)
 STRETCH, FRAC, MIN_LAYER, MEM_FRAC, MEM_MIN = 31, 0.5, 3, 0.3, 2                  # px (~300 nm) of crystal edge per decision; share of its open lines with band + dip
 run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:]]
 D = proc_dir(run); Q = ROOT / f"03_Output/{run}/qc"
@@ -63,8 +65,8 @@ OC3 = occ.astype(np.float32) > 0.5 if occ.dtype != bool else occ
 S03 = sac0.astype(np.float32) > 0.5 if sac0.dtype != bool else sac0
 
 
-def envelope(G, OC, S0, LB, tag):
-    """the per-slice rule on 3D arrays, slices along axis 0; returns (sac, mem) in the same orientation"""
+def envelope(G, OC, S0, LB, tag, reach):
+    """the per-slice rule on 3D arrays, slices along axis 0, search reach[z] px; returns (sac, mem) in the same orientation"""
     nz, ny, nx = OC.shape
     add_sac = np.zeros(OC.shape, bool); add_mem = np.zeros(OC.shape, np.uint8)
     for z in range(nz):
@@ -72,7 +74,7 @@ def envelope(G, OC, S0, LB, tag):
         if cr.sum() < 200:
             continue
         g = ndi.gaussian_filter(np.ascontiguousarray(G[z]).astype(np.float32), 1.0); l = np.ascontiguousarray(LB[z])
-        s0 = np.ascontiguousarray(S0[z])
+        s0 = np.ascontiguousarray(S0[z]); R_MAX = int(reach[z]); S = np.arange(1, R_MAX + 1)
         sd = ndi.distance_transform_edt(~cr) - ndi.distance_transform_edt(cr)
         gy, gx = np.gradient(ndi.gaussian_filter(sd, 4))
         ey, ex = np.nonzero(cr & ~ndi.binary_erosion(cr))
@@ -92,7 +94,11 @@ def envelope(G, OC, S0, LB, tag):
         bound = (prof > 235) | (prof < 40)
         stopres = np.where((rr | bound).any(1), np.argmax(rr | bound, 1), R_MAX)
         stopcell = np.where(cellhit.any(1), np.argmax(cellhit, 1), R_MAX)
-        covered = stopcell < stopres          # a cell label before the resin (lines hitting nothing are not covered)
+        if R_MAX > 30:      # crystal end: the thick sac cap lies between crystal and cell -> the layer may end at the cell
+            covered = stopcell < 3
+            stopres = np.minimum(stopres, stopcell)
+        else:
+            covered = stopcell < stopres      # a cell label before the resin (lines hitting nothing are not covered)
         stats["covered"] += int(covered.sum())
         cand = np.nonzero(~covered & (stopres >= 3) & (stopres < R_MAX))[0]
         DP = np.zeros(len(ey), bool)
@@ -159,16 +165,18 @@ def envelope(G, OC, S0, LB, tag):
     return add_sac, add_mem
 
 
-add_sac, add_mem = envelope(G3, OC3, S03, L3, "z slices")
+area = OC3.sum((1, 2)); rz = np.where(area < TIP_FRAC * area.max(), R_TIP, R_MAX)
+print(f"crystal ends (reach {R_TIP * 10} nm): z slices {np.nonzero(rz == R_TIP)[0].tolist()[:3]}...{np.nonzero(rz == R_TIP)[0].tolist()[-3:]}", flush=True)
+add_sac, add_mem = envelope(G3, OC3, S03, L3, "z slices", rz)
 # side-slice results are used only where the z-slice search cannot reach: beyond R_MAX in-plane from the crystal of
 # that z slice (above / below the crystal ends); the sides already decided in z slices stay as the user approved them
 cap = np.ones(OC3.shape, bool)
 for z in range(nz):
     if OC3[z].any():
-        cap[z] = ndi.distance_transform_edt(~OC3[z]) > R_MAX
+        cap[z] = ndi.distance_transform_edt(~OC3[z]) > rz[z]
 for ax in (1, 2):                         # side slices: the crystal ends
     t = lambda A: np.moveaxis(A, ax, 0)
-    s_, m_ = envelope(t(G3), t(OC3), t(S03), t(L3), "y slices" if ax == 1 else "x slices")
+    s_, m_ = envelope(t(G3), t(OC3), t(S03), t(L3), "y slices" if ax == 1 else "x slices", np.full(OC3.shape[ax], R_TIP))
     s_, m_ = np.moveaxis(s_, 0, ax) & cap, np.where(cap, np.moveaxis(m_, 0, ax), 0)
     print(f"    used at the crystal ends: sac +{s_.sum() * 1e-6:.2f} um3, membrane +{(m_ > 0).sum() * 1e-6:.2f} um3", flush=True)
     add_mem = np.where(add_mem > 0, add_mem, m_); add_sac |= s_

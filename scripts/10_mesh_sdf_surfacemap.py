@@ -8,6 +8,8 @@
 usage: python 10_mesh_sdf_surfacemap.py run0910
 """
 import sys, json, base64, os
+TEST = os.environ.get("TEST", "")     # test build: written as scene_<run>_<TEST>.glb.txt only, nothing else overwritten
+CRYS_TARGET = int(os.environ.get("CRYS_TARGET", 50000))   # crystal triangle budget; 0 = not simplified
 PUB = bool(os.environ.get("PUB"))   # publication meshes: 4x triangle budget, scene_pub.glb only, no viewer file
 MUL = 4 if PUB else 1
 import numpy as np, edt, trimesh
@@ -187,9 +189,10 @@ def occ_mesh(occ, b10, target, near=None):
 if NATIVE:  # crystal + sac at native resolution (22, 25)
     nat = np.load(D / "native_occ10.npz")
     oc_, os_ = regularise(nat["crystal"], nat["sac"])
-    if not PUB:   # exactly what is meshed -> slice browser outlines (26)
+    if not PUB and not TEST:   # exactly what is meshed -> slice browser outlines (26)
         np.savez_compressed(D / "native_reg10.npz", crystal=oc_ > 0.5, sac=os_ > 0.5, bbox10=nat["bbox10"])
-    mc_ = occ_mesh(oc_, nat["bbox10"], 50000 * MUL)
+    mc_ = occ_mesh(oc_, nat["bbox10"], CRYS_TARGET * MUL)
+    print(f" crystal mesh: {len(mc_.faces)} triangles (budget {CRYS_TARGET or 'none'})", flush=True)
     add("crystal", mc_, C["crystal"])
     ms_ = occ_mesh(os_, nat["bbox10"], 60000 * MUL, near=oc_)
     if ms_ is not None and mc_ is not None:   # sac pieces > 300 nm from the crystal (e.g. stray block in the top layer)
@@ -213,6 +216,11 @@ for k, i in enumerate(ids):
 if PUB:
     scene.export(O / "scene_pub.glb")
     print("publication scene MB", round((O / "scene_pub.glb").stat().st_size / 1e6, 1), flush=True)
+    sys.exit(0)
+if TEST:
+    scene.export(O / f"scene_{TEST}.glb"); (ROOT / f"03_Output/viewer/scene_{run}_{TEST}.glb.txt").write_bytes(base64.b64encode((O / f"scene_{TEST}.glb").read_bytes()))
+    print("test scene MB (glb / base64):", round((O / f"scene_{TEST}.glb").stat().st_size / 1e6, 1),
+          round((ROOT / f"03_Output/viewer/scene_{run}_{TEST}.glb.txt").stat().st_size / 1e6, 1), flush=True)
     sys.exit(0)
 scene.export(O / "scene_hq.glb")
 (ROOT / f"03_Output/viewer/scene_{run}_hq.glb.txt").write_bytes(base64.b64encode((O / "scene_hq.glb").read_bytes()))

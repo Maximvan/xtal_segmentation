@@ -147,6 +147,23 @@ add_sac = ndi.convolve(add_sac.astype(np.float32), k5, mode="nearest") >= 0.55
 memb = ndi.convolve((add_mem > 0).astype(np.float32), k5, mode="nearest") >= 0.55
 mid = ndi.grey_dilation(add_mem, size=(5, 1, 1)); add_mem = np.where(memb, mid, 0).astype(np.uint8)
 add_sac &= add_mem == 0
+# closure (user: "the sac can't exist without membrane around it"): wherever any sac (current or added) would still
+# touch resin / unlabelled space, the MEM_MIN px ring just outside it becomes membrane (nearest cell, else 255)
+ring_tot = 0
+for z in range(nz):
+    sa = (sac0[z].astype(np.float32) > 0.5) | add_sac[z]
+    if not sa.any():
+        continue
+    cr = occ[z].astype(np.float32) > 0.5; l = lab_slice(z)
+    ring = (ndi.distance_transform_edt(~sa) <= MEM_MIN) & ~sa & ~cr & (l < 10) & (add_mem[z] == 0)
+    if not ring.any():
+        continue
+    cid = np.full((ny, nx), 255, np.uint8); cl = np.where((l >= 10) & (l < 30), l, 0); cl[l >= 30] = l[l >= 30] - 20
+    if cl.any():
+        di, (cy_, cx_) = ndi.distance_transform_edt(cl == 0, return_indices=True)
+        cid = np.where(di < 300, cl[cy_, cx_], 255).astype(np.uint8)
+    add_mem[z][ring] = cid[ring]; ring_tot += int(ring.sum())
+print(f"closure: {ring_tot * 1e-6:.2f} um3 membrane added outside sac that touched resin", flush=True)
 print(run, f"accepted {stats['accepted']} of {stats['edge']} edge points ({stats['covered']} already covered by a cell); "
       f"sac +{add_sac.sum() * 1e-6:.2f} um3, membrane +{(add_mem > 0).sum() * 1e-6:.2f} um3", flush=True)
 np.savez_compressed(D / "envelope31.npz", sac=add_sac, mem=add_mem, bbox10=b)

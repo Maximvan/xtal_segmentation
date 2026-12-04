@@ -180,6 +180,10 @@ cap = np.ones(OC3.shape, bool)
 for z in range(nz):
     if OC3[z].any():
         cap[z] = ndi.distance_transform_edt(~OC3[z]) > rz[z]
+# ... and only at the ends: the end slices themselves and the slices beyond the crystal (review 2026-12-04: side-slice
+# results in the middle of the crystal landed as speckles in the cytoplasm)
+zc = np.nonzero(area > 0)[0]; endz = (rz == R_TIP); endz[:zc.min()] = True; endz[zc.max() + 1:] = True
+cap &= endz[:, None, None]
 for ax in (1, 2):                         # side slices: the crystal ends
     t = lambda A: np.moveaxis(A, ax, 0)
     s_, m_ = envelope(t(G3), t(OC3), t(S03), t(L3), "y slices" if ax == 1 else "x slices", np.full(OC3.shape[ax], R_TIP))

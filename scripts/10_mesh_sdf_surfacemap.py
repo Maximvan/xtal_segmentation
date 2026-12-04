@@ -118,10 +118,13 @@ def regularise(oc, osac):
     n = oc.shape
     c = slab_gauss(lambda a, b: oc[a:b].astype(np.float32), n, (1.5, 0.6, 0.6))
     m = c > 0.5
-    up, k = coarse_keep(m, 0.10, 1)       # crystal pieces < 10 % of the main crystal dropped (run0910 edge fragments)
+    # crystal pieces < CRYS_FRAC of the main crystal dropped (run0910 edge fragments); run0910 uses 0.01 since
+    # 2026-12-04 so the real crystal piece at the tip (z 0.9-1.2 um, ~1.5 %) stays
+    up, k = coarse_keep(m, float(os.environ.get("CRYS_FRAC", 0.10)), 1)
+    isl = np.zeros(n, bool)                   # dropped islands: never turned into sac below
     for z0 in range(0, n[0], SLAB):
         z1 = min(z0 + SLAB, n[0]); cz = c[z0:z1]; mz = m[z0:z1]
-        mz &= up(z0, z1)
+        u = up(z0, z1); isl[z0:z1] = mz & ~u; mz &= u
         cz[m[z0:z1] != (c[z0:z1] > 0.5)] = 0    # islands (not in a kept component)
         for i in range(z1 - z0):                # enclosed holes: per slice, full resolution
             h = ndi.binary_fill_holes(mz[i]) & ~mz[i]
@@ -130,7 +133,8 @@ def regularise(oc, osac):
     del m
     s = slab_gauss(lambda a, b: np.minimum(oc[a:b].astype(np.float32) + osac[a:b].astype(np.float32), 1), n, (2.0, 0.8, 0.8))
     for z0 in range(0, n[0], SLAB):
-        z1 = min(z0 + SLAB, n[0]); np.minimum(s[z0:z1], 1 - c[z0:z1], out=s[z0:z1])
+        z1 = min(z0 + SLAB, n[0]); np.minimum(s[z0:z1], 1 - c[z0:z1], out=s[z0:z1]); s[z0:z1][isl[z0:z1]] = 0
+    del isl
     ms = s > 0.5
     up, k = coarse_keep(ms, 0.0, 20000)                        # drop loose pieces < 0.02 um3
     for z0 in range(0, n[0], SLAB):

@@ -8,9 +8,11 @@ while a missed crystal edge stays at crystal grey (no band) and a plain blurred 
 Rule, per slice, per crystal edge pixel, walking outward along the smoothed normal (max R_MAX):
   * stop at an existing cell / nucleus label (that side is covered) -> nothing added
   * stop at resin: grey >= T_RES for >= RUN_RES consecutive steps, or at the canvas / protective layer (>235 / <40)
-  * accept only if before the stop there is a BAND (max >= c_med + 0.3 (r_med - c_med)) followed by a DIP
-    (local minimum >= DIP below the band maximum and below what follows it)
-  * band (edge .. start of the dip) -> sac; dip (falling flank .. rising flank) -> membrane -> nearest cell (else sac)
+  * layer = from the first step clearly lighter than the crystal (>= c_med + 0.2 (r_med - c_med)) to the resin;
+    accepted if >= MIN_LAYER (30 nm) thick (a blurred edge is thinner; a missed crystal edge is not lighter)
+  * a dark dip after the band (>= DIP below the band maximum) = membrane, up to the resin -> nearest cell (else sac);
+    the rest of the layer -> sac. The sac never touches resin (user 2026-12-04: "the sac can't exist without membrane
+    around it"): the outer MEM_MIN px (20 nm) of every added layer is membrane even where the dip is not resolved
 Decided per stretch of crystal edge (~300 nm): if >= 35 % of its open lines show band + dip, every pixel whose nearest
 edge point lies in that stretch gets band / membrane at the stretch's measured thickness (continuous layer, no comb);
 z-consistency (majority over 5 slices). Existing labels are never overwritten. Nothing is applied here: the result goes to
@@ -24,7 +26,7 @@ from PIL import Image, ImageDraw
 from xtal_lib import RUNS, ROOT, load, proc_dir
 
 R_MAX, RUN_RES, DIP = 30, 6, 12            # 10 nm steps / grey levels
-STRETCH, FRAC = 31, 0.35                  # px (~300 nm) of crystal edge per decision; share of its open lines with band + dip
+STRETCH, FRAC, MIN_LAYER, MEM_FRAC, MEM_MIN = 31, 0.5, 3, 0.3, 2                  # px (~300 nm) of crystal edge per decision; share of its open lines with band + dip
 run = sys.argv[1]; zextra = [float(z) for z in sys.argv[2:]]
 D = proc_dir(run); Q = ROOT / f"03_Output/{run}/qc"
 n = np.load(D / "native_occ10.npz"); b = n["bbox10"]; lo = json.load(open(D / "crop10.json"))["lo10"]
@@ -49,7 +51,7 @@ for z in range(0, nz, max(1, nz // 40)):
         if v.size:
             X.append(rng.choice(v, min(20000, v.size), replace=False))
 c_med, r_med = float(np.median(np.concatenate(Gc))), float(np.median(np.concatenate(Gr)))
-T_RES = r_med - 0.15 * (r_med - c_med); T_BAND = c_med + 0.3 * (r_med - c_med)
+T_RES = r_med - 0.15 * (r_med - c_med); T_BAND = c_med + 0.2 * (r_med - c_med)
 print(f"{run}: crystal {c_med:.0f}, resin {r_med:.0f} -> resin from {T_RES:.0f}, band >= {T_BAND:.0f}, dip >= {DIP}", flush=True)
 
 S = np.arange(1, R_MAX + 1)
@@ -82,6 +84,7 @@ for z in range(nz):
     covered = stopcell < stopres          # a cell label before the resin (lines hitting nothing are not covered)
     stats["covered"] += int(covered.sum())
     cand = np.nonzero(~covered & (stopres >= 3) & (stopres < R_MAX))[0]
+    DP = np.zeros(len(ey), bool)
     acc = np.zeros(len(ey), bool); K0 = np.zeros(len(ey), np.float32); K1 = np.zeros(len(ey), np.float32)
     for e in cand:
         r = stopres[e]
@@ -92,20 +95,17 @@ for z in range(nz):
         above = np.nonzero(p[f:] >= T_BAND)[0]
         if not above.size:
             continue
-        k_in = f + int(above[0])                      # band starts: first step clearly above crystal grey
-        km = k_in + int(np.argmin(p[k_in:]))          # deepest point after it = membrane
-        kb = f + int(np.argmax(p[f:km + 1])); bmax, pmin = p[kb], p[km]
-        after = max(p[km:].max(), prof[e, min(r, R_MAX - 1)] if r < R_MAX else T_RES)
-        if km == kb or bmax - pmin < DIP or after - pmin < DIP:
+        k_in = f + int(above[0])                      # layer starts: first step clearly lighter than the crystal
+        if r - k_in < MIN_LAYER:                      # thinner than a blurred edge -> nothing
             continue
-        half1 = (bmax + pmin) / 2; half2 = (pmin + max(after, T_RES)) / 2
-        k0 = km
-        while k0 > kb and p[k0 - 1] < half1:
-            k0 -= 1
-        k1 = km
-        while k1 + 1 < R_MAX and prof[e, k1 + 1] < half2 and k1 + 1 < r + 3:
-            k1 += 1
-        acc[e] = True; K0[e] = S[k0] - 1; K1[e] = S[k1]          # distances (px) from the crystal edge
+        km = k_in + int(np.argmin(p[k_in:r])); kb = k_in + int(np.argmax(p[k_in:km + 1]))   # dip first, band max before it
+        k0 = r                                         # membrane start (default: none)
+        if km > kb and p[kb] - p[km] >= DIP:           # a dark dip after the band = membrane, up to the resin
+            half = (p[kb] + p[km]) / 2; k0 = km
+            while k0 > kb and p[k0 - 1] < half:
+                k0 -= 1
+            DP[e] = True
+        acc[e] = True; K0[e] = S[k0 - 1] if k0 > 0 else 0; K1[e] = S[r - 1]   # distances (px) from the crystal edge
     stats["accepted"] += int(acc.sum())
     # decide per STRETCH of edge (~300 nm): accepted if >= FRAC of its open (uncovered) lines show band + dip;
     # band / membrane thickness = local mean of the accepted lines
@@ -116,7 +116,10 @@ for z in range(nz):
             return ndi.uniform_filter(im, STRETCH)[ey, ex]
         nc, na = box(isc), box(acc)
         ok = isc & (na >= FRAC * np.maximum(nc, 1e-6)) & (nc * STRETCH ** 2 >= 5)
-        k0l = box(acc * K0) / np.maximum(na, 1e-6); k1l = box(acc * K1) / np.maximum(na, 1e-6)
+        k1l = box(acc * K1) / np.maximum(na, 1e-6)
+        nd = box(DP); okm = nd >= MEM_FRAC * np.maximum(na, 1e-6)       # stretch has a membrane
+        k0l = np.where(okm, box(DP * K0) / np.maximum(nd, 1e-6), k1l)    # membrane start: mean over lines WITH a dip
+        k0l = np.minimum(k0l, k1l - MEM_MIN)          # the sac never touches resin: always >= MEM_MIN px membrane outside it
         stl = stopres.astype(np.float32)
         # every pixel near the crystal takes the decision of its nearest crystal-edge point
         d, (jy, jx) = ndi.distance_transform_edt(~cr, return_indices=True)
@@ -124,7 +127,7 @@ for z in range(nz):
         near = (d > 0) & (d <= R_MAX)
         pe = np.where(near, EI[jy, jx], -1); v = pe >= 0
         pe_ = np.where(v, pe, 0)
-        okp = v & ok[pe_] & (d <= stl[pe_] + 2)
+        okp = v & ok[pe_] & (d <= stl[pe_])          # never past the start of the resin
         band = okp & (d <= k0l[pe_]); mem = okp & (d > k0l[pe_]) & (d <= k1l[pe_])
         free = ~cr & ~s0 & (l < 10)
         band &= free; mem &= free

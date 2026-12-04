@@ -6,9 +6,10 @@ cd /srv/scratch/maximva/xtal_segmentation
 declare -A MEM30=([largeXtal_cM]=24G [run0910]=32G [run0110]=96G)
 declare -A MEM10=([largeXtal_cM]=32G [run0910]=32G [run0110]=96G)
 declare -A MEM26=([largeXtal_cM]=12G [run0910]=12G [run0110]=24G)
-H="--job-name=xtal-heavy --cpus-per-task=8 --parsable"
+# one singleton name per sample: steps of a sample run in order, samples run in parallel (node has ~350 GB)
 P=""
 for r in largeXtal_cM run0910 run0110; do
+  H="--job-name=xtal-heavy-$r --cpus-per-task=8 --parsable"
   c=$(sbatch --parsable --job-name=xtal-clean30-$r --mem=${MEM30[$r]} --cpus-per-task=8 --time=02:00:00 slurm/step.sbatch 30_clean_cells.py $r)
   j=$(sbatch $H --mem=${MEM10[$r]} --dependency=afterok:$c,singleton --export=ALL,NOMAP=1 slurm/step.sbatch 10_mesh_sdf_surfacemap.py $r)
   sbatch --parsable --job-name=xtal-viewer-$r --mem=8G --cpus-per-task=2 --dependency=afterok:$j slurm/step.sbatch viewer_update.py $r >/dev/null

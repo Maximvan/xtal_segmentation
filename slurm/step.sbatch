@@ -4,7 +4,7 @@
 #   sbatch [resources] slurm/step.sbatch <script.py> [args...]
 # Env passed through with --export: NOMAP, PUB, DRAFT, ...
 #SBATCH --partition=gpu
-#SBATCH --time=08:00:00
+#SBATCH --time=02:00:00                 # short default: fits before maintenance windows; submit scripts raise it where needed
 #SBATCH --output=logs/slurm/%x-%j.out
 
 set -euo pipefail
